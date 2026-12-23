@@ -1,0 +1,190 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "wecom-bot-bridge",
+  "name": "WeCom for Orca",
+  "version": "0.3.5",
+  "description": "企微智能机器人桥：本地模式直接运行本机 claude CLI（内网可用、过程实时回传企微），云模式经 Orca Cloud 派发给 Orca Bot",
+  "author": {
+    "name": "FantDing",
+    "url": "https://github.com/FantDing"
+  },
+  "repository": "https://github.com/FantDing/WeBot",
+  "license": "Apache-2.0",
+  "execution": "trusted-worker",
+  "main": "main.mjs",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "contributes": {
+    "panels": [
+      {
+        "id": "main",
+        "title": "WeCom for Orca",
+        "entry": "panel/index.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "wecom.bot.status",
+        "title": "WeCom for Orca: 显示状态"
+      },
+      {
+        "id": "wecom.bot.connect",
+        "title": "WeCom for Orca: 连接所有已配置连接"
+      },
+      {
+        "id": "wecom.bot.disconnect",
+        "title": "WeCom for Orca: 断开所有连接"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "wecom-bridge-status",
+        "text": "WeCom for Orca: Offline",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "WeCom for Orca（企业微信）：点击显示状态",
+        "command": "wecom.bot.status"
+      }
+    ],
+    "settings": [
+      {
+        "key": "gatewayUrl",
+        "title": "长连接网关地址",
+        "description": "私有部署企业的长连接地址；留空使用默认 wss://openws.work.weixin.qq.com。必须以 ws:// 或 wss:// 开头。",
+        "type": "string",
+        "default": "",
+        "placeholder": "wss://openws.work.weixin.qq.com"
+      },
+      {
+        "key": "callbackPort",
+        "title": "本地回调端口",
+        "description": "Bot 回传使用的 127.0.0.1 端口，0 表示由系统分配。改动后重启插件 worker 生效。",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 65535
+      },
+      {
+        "key": "requestTimeoutSec",
+        "title": "单条请求超时（秒）",
+        "description": "派发给 Orca Bot 后，超过该时长仍未回传则回复超时并继续下一条。",
+        "type": "integer",
+        "default": 900,
+        "minimum": 60,
+        "maximum": 3600
+      },
+      {
+        "key": "queueConcurrency",
+        "title": "每条连接的在途并发",
+        "description": "同一条企业微信连接同一时刻最多派发给 Orca Bot 的请求数。默认 1（严格串行）。",
+        "type": "integer",
+        "default": 1,
+        "minimum": 1,
+        "maximum": 3
+      },
+      {
+        "key": "pushProgress",
+        "title": "把进度推到企微",
+        "description": "开启后，Bot 调用 wecom_bridge_report_progress 会把进度（同一请求 20 秒一次）发到企微。",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "autoConnect",
+        "title": "启动时自动连接",
+        "description": "插件 worker 启动后自动连接所有已保存凭证的连接。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "allowedUsers",
+        "title": "用户白名单 userid",
+        "description": "逗号或换行分隔的企业微信 userid。留空表示不限制。",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "zhangsan, lisi"
+      },
+      {
+        "key": "groupWelcome",
+        "title": "进群欢迎语",
+        "description": "用户在群聊里首次进入会话时自动回复的欢迎语，留空则不发。必须 5 秒内发出。",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "你好，我是 Orca Bot 助手，直接发文本即可。"
+      },
+      {
+        "key": "dispatchMode",
+        "title": "派发模式",
+        "description": "local = 本地模式：直接运行本机 claude CLI 处理消息（内网可用，不需要 Orca Cloud）；orca = Orca 托管：在指定 worktree 上开 Orca chat 会话（界面可见、可持续对话）；cloud = 云模式：经 Orca Cloud webhook 派发给 Orca Bot。",
+        "type": "string",
+        "default": "cloud",
+        "enum": ["local", "orca", "cloud"]
+      },
+      {
+        "key": "agentBin",
+        "title": "本地 agent 可执行文件路径",
+        "description": "本地模式下运行的非交互 CLI agent（默认 claude）。留空自动查找 ~/.local/bin/claude，找不到再走 PATH。",
+        "type": "string",
+        "default": "",
+        "placeholder": "C:\\Users\\you\\.local\\bin\\claude.exe"
+      },
+      {
+        "key": "agentModel",
+        "title": "本地 agent 模型",
+        "description": "传给 claude --model 的模型名，留空用 CLI 默认。",
+        "type": "string",
+        "default": "",
+        "placeholder": "sonnet"
+      },
+      {
+        "key": "agentCwd",
+        "title": "本地 agent 工作目录",
+        "description": "claude 进程的工作目录（决定它能访问哪个项目），留空用插件目录。",
+        "type": "string",
+        "default": "",
+        "placeholder": "D:\\work\\my-project"
+      },
+      {
+        "key": "agentExtraArgs",
+        "title": "本地 agent 额外参数",
+        "description": "追加给 claude 的额外命令行参数，逗号分隔。",
+        "type": "string",
+        "default": "",
+        "placeholder": "--dangerously-skip-permissions"
+      },
+      {
+        "key": "orcaWorktree",
+        "title": "Orca worktree selector",
+        "description": "orca 模式下 claude chat 会话绑定的 worktree（工作区）。填 id:<repo-id>::<path> 或 path:<绝对路径>；留空 = 插件目录所在工作区。",
+        "type": "string",
+        "default": "",
+        "placeholder": "path:G:\\work\\my-repo"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ],
+  "screenshots": [
+    {
+      "path": "docs/panel.png",
+      "alt": "WeCom for Orca 面板：扫码新建连接、连接列表与脱敏日志",
+      "caption": "WeCom for Orca 面板"
+    }
+  ]
+}
