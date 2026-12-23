@@ -4,7 +4,7 @@
   "id": "wecom-bot-bridge",
   "publisher": "qqeasonchen",
   "name": "WeCom Bot for Orca",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "企微 API 模式智能机器人（长连接）与 Orca 的桥：扫码接入，按连接选派发目标——orca 模式交给 Orca 托管 claude 会话（界面可见，AskUserQuestion 变企微可点击卡片、选择自动回传），local 模式在本机运行 claude CLI（内网可用、结果实时回传），cloud 模式经 Orca Cloud webhook 派发给 Orca Bot；支持会话绑定、串行队列与进度回传。",
   "author": {
     "name": "qqeasonchen",

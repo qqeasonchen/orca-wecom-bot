@@ -288,7 +288,9 @@ orca plugin check .
 
 ## 11. 更新日志
 
-### v0.4.0（2026-12-23）
+### v0.4.1（2026-12-23）
+> 内容与原 v0.4.0 构建一致。`v0.4.0` 这个 tag 早前已被 Orca 社区插件目录锁定到旧提交（first-seen-wins，移动 tag 会被拒绝），因此用新版本号重新发布同一份构建。
+
 - orca 模式：AskUserQuestion 变成企微可点击模板卡片（点击后原位更新、选择自动回投会话；卡片发不出或选项超过 6 个降级为编号文本；消息附桥接提示）
 - 选择/新消息发出后自动取消 Orca 中待回答的问题卡并恢复队列（`agentSession.cancel` + `agentSession.queuedMessagesResume`），解决「选择停在 Queue」与「Orca 里显示 Paused」
 - 卡片延迟优化：`agent wait` 改为后台只捕获 refused，前 60 秒 600ms 轮询，卡片延迟 ≤0.6s

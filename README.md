@@ -1,6 +1,6 @@
 # WeCom Bot for Orca
 
-**Connect each Orca worktree (or a local Claude CLI, or an Orca-hosted chat session) to its own 企业微信 (WeCom) API-mode smart bot** over the official WebSocket long connection. Orca plugin v0.4.0.
+**Connect each Orca worktree (or a local Claude CLI, or an Orca-hosted chat session) to its own 企业微信 (WeCom) API-mode smart bot** over the official WebSocket long connection. Orca plugin v0.4.1.
 
 ![WeCom Bot panel: QR onboarding, connections, setup guide and redacted logs](docs/panel.png)
 
@@ -215,7 +215,9 @@ Ideas or issues? Open one at [github.com/qqeasonchen/orca-wecom-bot/issues](http
 
 ## Changelog
 
-### v0.4.0 (2026-12-23)
+### v0.4.1 (2026-12-23)
+> Same content as the original v0.4.0 build. `v0.4.0` was previously pinned to an earlier commit in the Orca community directory (first-seen-wins), so moving that tag is refused; this release re-publishes the build under a fresh version.
+
 - orca mode: AskUserQuestion becomes a clickable WeCom template card (in-place update on tap, choice auto-fed back to the session; falls back to numbered text when the card can't be sent or there are >6 options; messages carry the bridge note)
 - After sending a choice/new message, the plugin dismisses the pending Orca question card and resumes the queue (`agentSession.cancel` + `agentSession.queuedMessagesResume`), fixing "choice stuck in Queue" and "Orca shows Paused"
 - Lower card latency: `agent wait` runs in the background only to catch `refused`; polling runs every 600ms for the first minute (card latency ≤0.6s)

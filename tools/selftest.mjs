@@ -1189,7 +1189,7 @@ console.log('\n[22] 清单/面板一致性');
 {
   const manifest = JSON.parse(await fs.readFile(path.join(ROOT, 'orca-plugin.json'), 'utf8'));
   eq('manifest id', manifest.id, 'wecom-bot-bridge');
-  eq('manifest version', manifest.version, '0.4.0');
+  eq('manifest version', manifest.version, '0.4.1');
   eq('execution', manifest.execution, 'trusted-worker');
   eq('capabilities 最小集', manifest.capabilities.map((c) => c.kind).sort(), ['notifications:show', 'secrets:own', 'settings:own', 'storage:own']);
   const panel = await fs.readFile(path.join(ROOT, 'panel', 'index.html'), 'utf8');

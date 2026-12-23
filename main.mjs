@@ -39,7 +39,7 @@ import {
   splitList, clampInt, clockText,
 } from './lib/util.mjs';
 
-export const PLUGIN_VERSION = '0.4.0';
+export const PLUGIN_VERSION = '0.4.1';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
