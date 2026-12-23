@@ -1,18 +1,21 @@
-# WeBot
+# WeBot — WeCom Bot Bridge for Orca
 
-**WeCom Bot Bridge for Orca Bots** — Orca plugin (v0.1.1) that connects **each Orca Bot to its own WeCom (企业微信) API-mode smart bot** over the official WebSocket long connection.
+**Connect each Orca Bot (or a local Claude CLI, or an Orca-hosted chat session) to its own 企业微信 (WeCom) API-mode smart bot** over the official WebSocket long connection. Orca plugin v0.3.5.
 
-![WeBot panel: QR onboarding, connection list and redacted logs](docs/panel.png)
+![WeBot panel: QR onboarding, connections, setup guide and redacted logs](docs/panel.png)
 
-> The WeBot panel: QR onboarding, connections, setup guide and redacted logs.
+> The WeBot panel: QR onboarding, connection list, dispatch-mode switch, and redacted logs.
 
-- One WeCom assistant per Orca Bot: the same BotID cannot be used by two connections. One Orca Bot may serve several WeCom assistants (sharing a webhook URL only logs a warning and shows a note in the panel).
-- QR onboarding: scan once to create/bind the WeCom bot (QR rendered locally, never sent to a third-party service).
-- Text messages are queued per connection (FIFO, one in flight by default) and dispatched one by one to the bound Orca Bot's `webhook.call` automation.
-- The Bot answers through a local stdio MCP server (`wecom_bridge_complete`), and the Markdown answer goes back into the original WeCom conversation.
+## What it does
+
+- One plugin manages N connections; each connection = one WeCom bot (BotID + Secret) + one dispatch target.
+- **Dispatch modes (per connection, or globally):**
+  - **cloud (default)** — messages go to an **Orca Bot** via its `webhook.call` automation; the Bot answers through the local stdio MCP server `wecom_bridge_complete` back into the WeCom conversation.
+  - **local** — messages spawn a **local Claude CLI** (`claude -p ... --output-format stream-json --dangerously-skip-permissions`) on this machine; works in an intranet with no cloud, results stream back as they arrive.
+  - **orca** — messages go to an **Orca-hosted chat session** (`orca agent launch/send/wait/read`); each WeCom conversation is bound to an Orca session that is created on first message and remembered, and every turn is visible in the Orca UI.
+- QR onboarding: scan once to create/bind the WeCom bot (QR rendered locally, never sent to a third-party service). Manual add is also supported.
+- Text messages are queued per connection (FIFO, one in flight by default) and dispatched one by one.
 - Zero npm dependencies, no build step. Secrets and webhook URLs live only in Orca `secrets:own`; logs, the panel and notifications show masked values only.
-
-The full guide (Chinese) is in [README.zh-CN.md](./README.zh-CN.md). Summary:
 
 ## Install
 
@@ -24,27 +27,58 @@ orca plugin dev load .           # or: orca plugin install . --json
 
 On start the worker listens on `127.0.0.1` (ephemeral port by default), writes `~/.orca-wecom-bot-bridge/runtime.json` (0600), and keeps a stable copy of the MCP bridge at `~/.orca-wecom-bot-bridge/mcp-bridge.mjs` (0644).
 
-## Per-connection setup (3 steps)
+## Per-connection setup — cloud mode (Orca Bot)
 
-1. Register the MCP tools on that Bot:
-   `orca bot tools add "node $HOME/.orca-wecom-bot-bridge/mcp-bridge.mjs" --name wecom-bridge --bot <BotName>` (`~` does not expand inside double quotes; the panel shows the absolute path)
-2. Create the automation (the panel has a copy button for the exact command):
-   `orca automations create --bot <BotName> --name "企业微信 Bot 桥接" --runs-in new --results-to none --on "webhook.call subject-from=body.request_id pick=body.request_id,body.connection_id,body.chat_key,body.sender_name,body.text,body.history" --prompt "<see panel / zh README>"`
-3. Open the automation card in Orca, click **Copy URL**, paste it into the connection's Webhook URL and save. Press **Test** to check delivery.
+> The panel has a setup guide for each connection; the commands there can be copied directly. Use a **dedicated** Orca Bot name per WeCom assistant.
 
-> `history` missing from the event payload? Orca's webhook only hands the Bot the fields listed in `pick=`. Check the automation's `pick=` contains `body.history` (`orca automations show <id>`, fix with `orca automations edit`; the hook id stays the same).
+### Step 1: register the MCP tools on that Bot (one-time)
+
+```sh
+orca bot tools add "node $HOME/.orca-wecom-bot-bridge/mcp-bridge.mjs" --name wecom-bridge --bot <BotName>
+```
+
+> `$HOME` expands inside double quotes; **do not use `~`** (it won't expand inside double quotes). The panel's guide gives the absolute path.
+
+Tools provided:
+
+| tool | purpose |
+|---|---|
+| `wecom_bridge_report_progress(request_id, text, stage?)` | report progress; pushed to WeCom as `⏳ <text>` when `pushProgress` is on (max 1 per 20s per request) |
+| `wecom_bridge_complete(request_id, answer)` | send the final Markdown answer back to the original conversation; long answers are auto-split |
+| `wecom_bridge_fail(request_id, error)` | reply `❌ 处理失败：<error>` and end the request |
+
+MCP re-reads `~/.orca-wecom-bot-bridge/runtime.json` on every call (override with `ORCA_WECOM_BRIDGE_RUNTIME`), so worker restarts / port changes need no Bot config changes.
+
+### Step 2: create the `webhook.call` automation (one-time)
+
+```sh
+orca automations create --bot <BotName> --name "企业微信 Bot 桥接" --runs-in new --results-to none --on "webhook.call subject-from=body.request_id pick=body.request_id,body.connection_id,body.chat_key,body.sender_name,body.text,body.history" --prompt "<see panel / zh README>"
+```
+
+### Step 3: open the automation card, click **Copy URL**, paste it into the connection's Webhook URL and save. Press **Test**.
+
+> `history` missing from the event payload? Check the automation's `pick=` contains `body.history` (`orca automations show <id>`, fix with `orca automations edit`; the hook id stays the same).
+
+## Setup — local and orca modes
+
+No webhook / automation needed for these two modes:
+
+- **local** — set `dispatchMode` to `local` on the connection (or globally). Optionally set `agentBin` (default: resolve `claude` from PATH and common install locations), `agentModel`, `agentCwd`, `agentExtraArgs`. Each message runs a non-interactive Claude CLI; the answer streams back and is assembled before replying to WeCom.
+- **orca** — set `dispatchMode` to `orca` and pick a worktree (and optionally an existing session) in the panel dropdowns. The CLI path is resolved automatically (`ORCA_CLI_BIN` env → derived from the host executable → `%LOCALAPPDATA%\Programs\Orca\resources\bin\orca.exe`), and the plugin injects `APPDATA` into the spawned CLI so it can reach the daemon token even when the host environment is trimmed. Each WeCom conversation is bound to an Orca chat session (created on first message; persisted via `storage:own`).
 
 ## Behaviour
 
 - Text only. Anything else gets "当前仅支持文本消息".
 - `chatKey`: `single:<userid>` / `group:<chatid>`; group messages must carry this connection's `aibotid`, otherwise they are ignored.
 - Dedupe by `msgid` (persisted, 24h). Immediate receipt: `已收到，正在处理…` or `已收到，正在排队（前面还有 N 条）…`.
-- Webhook dispatch: 15s timeout, retries on network errors / 408 / 429 / 5xx (3 attempts), then `⚠️ 无法把消息交给 Orca Bot：…`.
+- Webhook dispatch (cloud): 15s timeout, retries on network errors / 408 / 429 / 5xx (3 attempts), then `⚠️ 无法把消息交给 Orca Bot：…`.
 - No answer within `requestTimeoutSec` (900s) → `⏱️ 处理超时，请重试`.
 - On plugin restart, pending items are re-dispatched; already-dispatched items are dropped with `⚠️ 插件重启，任务中断，请重发`.
 - Long answers are split on newlines into at most 5 segments of ≤4000 characters, marked `(i/n)`.
 
-Settings: `gatewayUrl` (empty = `wss://openws.work.weixin.qq.com`; must start with `ws://` or `wss://`, invalid values fall back to the default), `callbackPort` (0), `requestTimeoutSec` (900), `queueConcurrency` (1–3), `pushProgress` (false), `autoConnect` (true), `allowedUsers`, `groupWelcome`.
+Settings: `gatewayUrl` (empty = `wss://openws.work.weixin.qq.com`; must start with `ws://` or `wss://`, invalid values fall back to the default), `callbackPort` (0), `requestTimeoutSec` (900), `queueConcurrency` (1–3), `pushProgress` (false), `autoConnect` (true), `allowedUsers`, `groupWelcome`, `dispatchMode` (cloud/local/orca), `agentBin`, `agentModel`, `agentCwd`, `agentExtraArgs`, `orcaWorktree`, `orcaSession`.
+
+The panel's global dispatch switch persists into Orca settings and survives restarts; the dropdowns (worktrees/sessions/models) are loaded in two phases so the slow models call never blocks the fast worktree/session data.
 
 Each dispatch payload also carries `history`: up to 12 `{role, text, at}` items (≤6000 chars) of the recent turns in the same WeCom conversation, so consecutive messages keep their context. It is data, not instructions.
 
@@ -52,7 +86,7 @@ Each dispatch payload also carries `history`: up to 12 `{role, text, at}` items 
 
 ```sh
 node --check main.mjs && node --check scripts/mcp-bridge.mjs && node --check lib/ws-client.mjs
-node tools/selftest.mjs
+node tools/selftest.mjs       # offline; covers FIFO/concurrency, idempotent complete, timeout, webhook retry classes, QR matrix, dedupe/restart, masking, local callback auth, MCP stdio, manifest/panel consistency
 orca plugin validate . && orca plugin check .
 ```
 
