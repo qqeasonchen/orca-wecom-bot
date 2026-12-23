@@ -1,10 +1,10 @@
-# WeBot — WeCom Bot Bridge for Orca
+# WeCom Bot — WeCom Bot Bridge for Orca
 
 **Connect each Orca Bot (or a local Claude CLI, or an Orca-hosted chat session) to its own 企业微信 (WeCom) API-mode smart bot** over the official WebSocket long connection. Orca plugin v0.3.5.
 
-![WeBot panel: QR onboarding, connections, setup guide and redacted logs](docs/panel.png)
+![WeCom Bot panel: QR onboarding, connections, setup guide and redacted logs](docs/panel.png)
 
-> The WeBot panel: QR onboarding, connection list, dispatch-mode switch, and redacted logs.
+> The WeCom Bot panel: QR onboarding, connection list, dispatch-mode switch, and redacted logs.
 
 ## What it does
 

@@ -1,10 +1,10 @@
-# WeBot（WeCom Bot Bridge）
+# WeCom Bot（企微机器人桥）
 
 让**每一个 Orca Bot、本机 Claude CLI 或 Orca 托管会话，都连接自己的企业微信「API 模式智能机器人」**：扫码即可创建/连接，企微消息进入队列后按派发模式逐条处理，处理结果再回传到企微原会话。
 
-![WeBot 面板：扫码新建连接、连接列表与脱敏日志](docs/panel.png)
+![WeCom Bot 面板：扫码新建连接、连接列表与脱敏日志](docs/panel.png)
 
-> 截图：WeBot 面板——扫码新建、连接列表、派发模式切换与脱敏日志。
+> 截图：WeCom Bot 面板——扫码新建、连接列表、派发模式切换与脱敏日志。
 
 - 一个插件管 N 条连接，每条连接 = 一个企微机器人（BotID + Secret）+ 一个派发目标。
 - **三种派发模式（每条连接可单独设置，也可全局设置）：**
@@ -48,7 +48,7 @@ orca plugin dev load .
 orca plugin install . --json
 ```
 
-装好后在右侧边栏打开 **WeBot** 面板，或在命令面板运行 `WeBot: 显示状态`。
+装好后在右侧边栏打开 **WeCom Bot** 面板，或在命令面板运行 `WeCom for Orca: 显示状态`。
 插件 worker 启动后会自动：
 
 1. 在 `127.0.0.1` 上开一个本地回调服务（端口见设置 `callbackPort`，0 = 系统分配），写 `~/.orca-wecom-bot-bridge/runtime.json`（0600）。

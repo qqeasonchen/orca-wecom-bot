@@ -9,7 +9,7 @@
     "name": "FantDing",
     "url": "https://github.com/FantDing"
   },
-  "repository": "https://github.com/FantDing/WeBot",
+  "repository": "https://github.com/qqeasonchen/orca-wecom-bot",
   "license": "Apache-2.0",
   "execution": "trusted-worker",
   "main": "main.mjs",
