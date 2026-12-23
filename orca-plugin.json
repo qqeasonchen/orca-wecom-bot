@@ -6,8 +6,8 @@
   "version": "0.3.5",
   "description": "企微智能机器人桥：本地模式直接运行本机 claude CLI（内网可用、过程实时回传企微），云模式经 Orca Cloud 派发给 Orca Bot",
   "author": {
-    "name": "FantDing",
-    "url": "https://github.com/FantDing"
+    "name": "qqeasonchen",
+    "url": "https://github.com/qqeasonchen"
   },
   "repository": "https://github.com/qqeasonchen/orca-wecom-bot",
   "license": "Apache-2.0",

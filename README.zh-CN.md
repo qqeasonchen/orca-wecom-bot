@@ -28,8 +28,6 @@
 | 依赖 | 需要一次性注册 MCP 工具 + 创建自动化 | 本机装有 Claude CLI | 本机装有 Orca（插件宿主本身即满足） |
 | 适用场景 | 想让每个企微助手背后是一个独立 Orca Bot | 内网/离线机器；或想让每条消息都是一次性任务 | 想在 Orca UI 里看到与企微对话的完整过程 |
 
-与上游 [orca-wecom-bridge](https://github.com/wqliang/orca-wecom-bridge)（worktree 桥）的关系：那个插件把消息注入 worktree 终端、从会话读正文按规则推送，路由模型不同。两者可以同时装，互不影响（网关地址相同，但 BotID 不同就不会冲突；**同一个企微机器人不要同时连两个插件**，见第 8 节）。
-
 ---
 
 ## 2. 安装
@@ -232,7 +230,7 @@ Secret 只从 worker 内存进入 `secrets:own`，**全程不回显到面板**�
 
 1. 只支持**文本消息**（图片/文件/语音会收到明确提示）。
 2. **一个企微助手一次只派发到一个目标**；同一个 Orca Bot / worktree 可以服务多个企微助手（cloud 模式下多条连接可以共用一个自动化 URL，靠 `request_id` 区分，面板只提示不拦截）。想让某个企微助手换目标，改该连接的派发设置即可。
-3. **同一条企微长连接不能同时连两处**：同一个 BotID 不能出现在两条连接里，也不能同时被 `orca-wecom-bridge` 和本插件连接（企微侧会把旧连接踢掉）。
+3. **同一条企微长连接不能同时连两处**：同一个 BotID 不能出现在两条连接里（企微侧会把旧连接踢掉）。
 4. 单聊/群聊都通过 `chatid` 主动推送；企微回执不保证及时，因此「已送达」以发出成功后 2 秒无明确错误为准（不重发，避免重复）。
 5. 超长答复按段截断到 5 段，极端长的内容会被丢弃并注明。
 6. local 模式每条消息跑一次全新 CLI 进程，**没有跨消息的工作区状态**（上下文靠 `history` 传递）；要持续会话请用 orca 模式。
@@ -267,31 +265,23 @@ orca plugin validate .
 orca plugin check .
 ```
 
-`tools/selftest.mjs` 不联网、不依赖 Orca、不使用真实凭证（沙盒 HOME），覆盖：FIFO 与并发、回执文案、request_id 路由与幂等 complete、超时出队、webhook 重试分类、群 aibotid 防串线、文本分段、QR 响应解析与二维码矩阵（与上游实现逐位比对）、去重与重启恢复、脱敏、本地回调鉴权、MCP stdio 协议、清单/面板一致性。
+`tools/selftest.mjs` 不联网、不依赖 Orca、不使用真实凭证（沙盒 HOME），覆盖：FIFO 与并发、回执文案、request_id 路由与幂等 complete、超时出队、webhook 重试分类、群 aibotid 防串线、文本分段、QR 响应解析与二维码矩阵、去重与重启恢复、脱敏、本地回调鉴权、MCP stdio 协议、清单/面板一致性。
 
 零 npm 依赖，不提交 `node_modules`。
 
 ---
 
-## 10. 致谢与第三方代码出处
+## 10. 路线图（Roadmap）
 
-这个插件的扫码接入、长连接协议和几个基础模块，来自下面这些项目和先行者的工作，特此感谢：
+- [x] 三种派发模式（cloud / local / orca）
+- [x] 扫码创建 / 手动添加连接
+- [x] 企微会话 ↔ Orca 会话绑定
+- [x] 队列 / 超时 / 幂等回传
+- [ ] 更多消息类型（图片、文件、语音）
+- [ ] 多网关多租户（同一企业多套凭证）
+- [ ] 面板国际化（英文 UI）
 
-- [orca-wecom-bridge](https://github.com/wqliang/orca-wecom-bridge)（Apache-2.0）——wqliang 的企微 worktree 桥；`lib/ws-client.mjs` 直接复用，长连接协议事实也以它为准。
-- [WeComTeam/wecom-cli](https://github.com/WeComTeam/wecom-cli)（MIT）——官方「扫码创建 API 模式智能机器人」流程（`src/auth/qrcode.rs`）。
-- [yyljx/dsh-im-wecom-bot](https://github.com/yyljx/dsh-im-wecom-bot)——扫码接入的产品流程参考；仅参考思路，未复制代码（该仓库未声明许可证）。
-- [kazuhikoarase/qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator)（MIT）——`lib/qrcode.mjs` vendor 的单文件二维码编码器，保留了版权头。
-- [aliuda/orca-lark-bot](https://github.com/aliuda/orca-lark-bot)（MIT）——MCP stdio 骨架、webhook 重试与面板交互思路。
-- [WecomTeam/aibot-node-sdk](https://github.com/WecomTeam/aibot-node-sdk)（npm `@wecom/aibot-node-sdk`，MIT）——企微长连接协议对照。
-- Orca 插件模板与类型定义——`orca plugin init` 脚手架和 `orca-plugin.json` 规范。
-
-| 文件 | 来源 | 许可 |
-|---|---|---|
-| `lib/ws-client.mjs` | 直接复制自 wqliang 的 [orca-wecom-bridge](https://github.com/wqliang/orca-wecom-bridge) `lib/ws-client.mjs`（基于 `node:https` Upgrade 的最小 RFC6455 客户端） | Apache-2.0（与本插件一致） |
-| `lib/qrcode.mjs` | vendor 自 [kazuhikoarase/qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 的单文件 `qrcode.js`，保留 MIT 版权头，仅删去未用的漢字模式并加 ESM 导出 | MIT（Kazuhiko Arase） |
-| 扫码协议 | 参考官方 [WeComTeam/wecom-cli](https://github.com/WeComTeam/wecom-cli) `src/auth/qrcode.rs` 与 [yyljx/dsh-im-wecom-bot](https://github.com/yyljx/dsh-im-wecom-bot) `src/qr.js`（后者未声明许可证，仅参考流程，未复制代码） | MIT / 未声明 |
-| 企微长连接协议事实 | 参考 [orca-wecom-bridge](https://github.com/wqliang/orca-wecom-bridge) `main.mjs` 顶部校对，并与 [WecomTeam/aibot-node-sdk](https://github.com/WecomTeam/aibot-node-sdk)（npm `@wecom/aibot-node-sdk`）对齐 | Apache-2.0 / MIT |
-| MCP stdio 骨架 / webhook 重试思路 | 参考 [aliuda/orca-lark-bot](https://github.com/aliuda/orca-lark-bot) 的 `scripts/mcp-bridge.mjs`、`src/bot/webhook-dispatcher.ts` | MIT |
+有想法或遇到问题，欢迎提 [Issue](https://github.com/qqeasonchen/orca-wecom-bot/issues)。
 
 ---
 

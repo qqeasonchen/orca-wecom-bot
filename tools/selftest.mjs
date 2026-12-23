@@ -520,7 +520,7 @@ eq('query 空 data', qrMod.parseQueryResponse({}).kind, 'error');
   ok('二维码定位图案正确', finderOk);
   ok('矩阵尺寸是合法版本（21+4k）', (n - 21) % 4 === 0 && n >= 21, `n=${n}`);
   ok('不同内容矩阵不同', JSON.stringify(qrcodeMod.qrMatrix('x')) !== JSON.stringify(qrcodeMod.qrMatrix('y')));
-  // 与上游 qrcode-generator（MIT）生成的基准矩阵逐位比对，确认编码/RSC/掩码正确
+  // 与 vendored 库（qrcode-generator，MIT）生成的基准矩阵逐位比对，确认编码/RSC/掩码正确
   const ref = JSON.parse(await fs.readFile(path.join(ROOT, 'tools', 'fixtures', 'qr-reference.json'), 'utf8'));
   const mine = qrcodeMod.qrMatrix(ref.url, ref.ecLevel);
   // fixture 是「每格一个字符 '0'/'1'」的直接矩阵

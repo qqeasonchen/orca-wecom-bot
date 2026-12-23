@@ -79,7 +79,7 @@ export const SETTING_DEFAULTS = Object.freeze({
   autoConnect: true,
   allowedUsers: '',
   groupWelcome: '',
-  dispatchMode: 'cloud',             // 'cloud' = webhook（Orca Cloud，上游默认）；'local' = 本地 agent（内网，无云）；'orca' = Orca 托管 chat（绑定 worktree，界面可见）
+  dispatchMode: 'cloud',             // 'cloud' = webhook（Orca Cloud，默认）；'local' = 本地 agent（内网，无云）；'orca' = Orca 托管 chat（绑定 worktree，界面可见）
   agentBin: '',                      // claude/orca 可执行文件路径，空 = 自动解析
   agentModel: '',                    // 传给 claude --model 的模型名，空 = 默认
   agentCwd: '',                      // agent 工作目录，空 = 插件目录
