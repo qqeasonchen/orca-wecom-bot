@@ -3,9 +3,9 @@
   "manifestVersion": 2,
   "id": "wecom-bot-bridge",
   "publisher": "qqeasonchen",
-  "name": "WeCom for Orca",
-  "version": "0.3.5",
-  "description": "企微智能机器人桥：本地模式直接运行本机 claude CLI（内网可用、过程实时回传企微），云模式经 Orca Cloud 派发给 Orca Bot",
+  "name": "WeCom Bot for Orca",
+  "version": "0.4.0",
+  "description": "企微 API 模式智能机器人（长连接）与 Orca 的桥：扫码接入，按连接选派发目标——orca 模式交给 Orca 托管 claude 会话（界面可见，AskUserQuestion 变企微可点击卡片、选择自动回传），local 模式在本机运行 claude CLI（内网可用、结果实时回传），cloud 模式经 Orca Cloud webhook 派发给 Orca Bot；支持会话绑定、串行队列与进度回传。",
   "author": {
     "name": "qqeasonchen",
     "url": "https://github.com/qqeasonchen"
@@ -21,31 +21,31 @@
     "panels": [
       {
         "id": "main",
-        "title": "WeCom for Orca",
+        "title": "WeCom Bot for Orca",
         "entry": "panel/index.html"
       }
     ],
     "commands": [
       {
         "id": "wecom.bot.status",
-        "title": "WeCom for Orca: 显示状态"
+        "title": "WeCom Bot for Orca: 显示状态"
       },
       {
         "id": "wecom.bot.connect",
-        "title": "WeCom for Orca: 连接所有已配置连接"
+        "title": "WeCom Bot for Orca: 连接所有已配置连接"
       },
       {
         "id": "wecom.bot.disconnect",
-        "title": "WeCom for Orca: 断开所有连接"
+        "title": "WeCom Bot for Orca: 断开所有连接"
       }
     ],
     "statusBarItems": [
       {
         "id": "wecom-bridge-status",
-        "text": "WeCom for Orca: Offline",
+        "text": "WeCom Bot for Orca: Offline",
         "icon": "bot",
         "tone": "neutral",
-        "tooltip": "WeCom for Orca（企业微信）：点击显示状态",
+        "tooltip": "WeCom Bot for Orca（企业微信）：点击显示状态",
         "command": "wecom.bot.status"
       }
     ],
@@ -184,8 +184,8 @@
   "screenshots": [
     {
       "path": "docs/panel.png",
-      "alt": "WeCom for Orca 面板：扫码新建连接、连接列表与脱敏日志",
-      "caption": "WeCom for Orca 面板"
+      "alt": "WeCom Bot for Orca 面板：扫码新建连接、连接列表与脱敏日志",
+      "caption": "WeCom Bot for Orca 面板"
     }
   ]
 }

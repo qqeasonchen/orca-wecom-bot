@@ -34,6 +34,7 @@ const runtimeMod = await import('../lib/runtime.mjs');
 const logMod = await import('../lib/log.mjs');
 const cbMod = await import('../lib/callback-server.mjs');
 const historyMod = await import('../lib/history.mjs');
+const orcaAgentMod = await import('../lib/orca-agent.mjs');
 
 let pass = 0;
 let fail = 0;
@@ -1188,7 +1189,7 @@ console.log('\n[22] 清单/面板一致性');
 {
   const manifest = JSON.parse(await fs.readFile(path.join(ROOT, 'orca-plugin.json'), 'utf8'));
   eq('manifest id', manifest.id, 'wecom-bot-bridge');
-  eq('manifest version', manifest.version, '0.3.5');
+  eq('manifest version', manifest.version, '0.4.0');
   eq('execution', manifest.execution, 'trusted-worker');
   eq('capabilities 最小集', manifest.capabilities.map((c) => c.kind).sort(), ['notifications:show', 'secrets:own', 'settings:own', 'storage:own']);
   const panel = await fs.readFile(path.join(ROOT, 'panel', 'index.html'), 'utf8');
@@ -1215,6 +1216,502 @@ console.log('\n[22] 清单/面板一致性');
   ok('面板不会出现「本次运行有效」的旧提示', !panel.includes('本次运行有效'));
   ok('面板持久化提示为「已保存自动重连设置」', panel.includes('已保存自动重连设置'));
   ok('编辑按钮只有一条切换路径（没有重复的 data-toggle）', !/data-act="edit-toggle"[^>]*data-toggle=/.test(panel) && !/querySelectorAll\('\[data-toggle\]'\)/.test(panel));
+}
+
+// ---------------------------------------------------------------------------
+// pollAnswer：AskUserQuestion 卡片桥接（0.4.0 引入，0.4.2 DB 直查，0.4.3 结构化+企微卡片）
+// ---------------------------------------------------------------------------
+{
+  // 0.4.3：pollAnswer 返回 {__question} 结构化标记（main.mjs 优先渲染企微可点击卡片）
+  const runQuestion = async () => ({
+    ok: true,
+    json: { result: { state: 'waiting', entries: [
+      { kind: 'tool', name: 'AskUserQuestion', state: 'running' },
+    ] } },
+  });
+  const mockQ = async () => ({ pending: true, text: '要使用哪种部署方式？', options: [], itemId: 'orca:q-test-1' });
+  const q = await orcaAgentMod.pollAnswer(runQuestion, 'fake-session', Date.now() + 5_000, () => {}, mockQ);
+  ok('pollAnswer 检出 pending question 返回 __question 结构',
+    !!q && typeof q === 'object' && !!q.__question && q.__question.text === '要使用哪种部署方式？' && q.__question.itemId === 'orca:q-test-1',
+    JSON.stringify(q).slice(0, 80));
+  ok('__question 带 sessionId 便于点击回投', !!q?.__question?.sessionId === true, JSON.stringify(q?.__question ?? null).slice(0, 80));
+
+  // skipItemId：刚被点选过的卡片（DB resolution 未翻转）不重发
+  const q2 = await orcaAgentMod.pollAnswer(runQuestion, 'fake-session', Date.now() + 3_000, () => {}, mockQ, 'orca:q-test-1');
+  eq('pollAnswer skipItemId 跳过同一张卡片（防回声循环）', q2, null);
+
+  // 已解决卡片（pending:false）不触发提示，走 assistant 文本/超时
+  const mockResolved = async () => ({ pending: false, text: '已答复的问题', options: [], itemId: 'orca:q-test-2' });
+  const r1 = await orcaAgentMod.pollAnswer(runQuestion, 'fake-session', Date.now() + 1_500, () => {}, mockResolved);
+  eq('pollAnswer 已解决 question 走超时返回 null', r1, null);
+
+  // 无 db 时（readQ 返回 null）回归普通路径：assistant 文本照常返回
+  const runNormal = async () => ({
+    ok: true,
+    json: { result: { state: 'done', entries: [
+      { role: 'user', text: 'hi' },
+      { role: 'assistant', text: '你好，有什么可以帮你？' },
+    ] } },
+  });
+  const a = await orcaAgentMod.pollAnswer(runNormal, 'fake-session', Date.now() + 5_000, () => {}, async () => null);
+  eq('pollAnswer 无 question 时返回 assistant 文本', a, '你好，有什么可以帮你？');
+
+  // formatQuestionPrompt：选项拼装（降级路径，卡片发不出去时用）
+  const fp1 = orcaAgentMod.formatQuestionPrompt('选哪个环境？', [
+    { label: '测试环境', description: '低风险验证' },
+    { label: '生产环境', description: '' },
+    { id: 'q1:choice-3', label: '灰度', description: '先小流量' },
+  ]);
+  ok('formatQuestionPrompt 编号列出选项', fp1.includes('1. 测试环境 —— 低风险验证') && fp1.includes('2. 生产环境') && fp1.includes('3. 灰度 —— 先小流量'), fp1);
+  ok('formatQuestionPrompt 无描述时只有编号+label', fp1.includes('2. 生产环境\n') || fp1.includes('2. 生产环境\r') || /2\. 生产环境$/m.test(fp1), fp1);
+  const fp2 = orcaAgentMod.formatQuestionPrompt('一个问题', null);
+  ok('formatQuestionPrompt 无选项时保留问题与引导', fp2.startsWith('❓ 一个问题') && fp2.includes('回复编号或选项文字') && !/\n1\. /.test(fp2), fp2);
+
+  // buildQuestionCard：企微可点击卡片生成
+  const c1 = orcaAgentMod.buildQuestionCard('选哪个环境？', [
+    { label: '测试环境', description: '低风险验证' },
+    { label: '生产环境' },
+    { label: '灰度', description: '先小流量' },
+  ], 'orca:q-card-1');
+  ok('buildQuestionCard 生成 button_interaction 卡片',
+    !!c1 && c1.card.card_type === 'button_interaction' && Array.isArray(c1.card.button_list) && c1.card.button_list.length === 3,
+    JSON.stringify(c1).slice(0, 100));
+  ok('buildQuestionCard task_id 来自 itemId（合法字符）', c1?.task_id === 'orcaq-card-1' && c1.card.task_id === c1.task_id, String(c1?.task_id));
+  ok('buildQuestionCard 选项进 horizontal_content_list（含描述）',
+    Array.isArray(c1?.card.horizontal_content_list) && c1.card.horizontal_content_list.length === 3
+    && String(c1.card.horizontal_content_list[0].value).includes('测试环境：低风险验证'),
+    JSON.stringify(c1?.card.horizontal_content_list));
+  ok('buildQuestionCard 字段压进企微长度限制（防整张被拒收）',
+    String(c1?.card.main_title?.title).length <= 26
+    && String(c1?.card.sub_title_text).length <= 112
+    && c1.card.horizontal_content_list.every((r) => r.keyname.length <= 5 && r.value.length <= 26),
+    JSON.stringify(c1?.card).slice(0, 240));
+  ok('buildQuestionCard 长选项描述截断进 value 上限',
+    (() => {
+      const c = orcaAgentMod.buildQuestionCard('q', [{ label: '选项A', description: '非常长的描述'.repeat(20) }], 't-long');
+      return c && c.card.horizontal_content_list[0].value.length <= 26;
+    })(), '');
+  ok('buildQuestionCard button key 是 q1_ 前缀', c1?.card.button_list.every((b, i) => b.key === `q1_${i}`) === true, JSON.stringify(c1?.card.button_list));
+  ok('buildQuestionCard 长标题截断到 36 字内', orcaAgentMod.buildQuestionCard('X'.repeat(50), [{ label: 'A' }], 't1').card.main_title.title.length <= 36, '');
+  ok('buildQuestionCard 长按钮文案截断到 10 字内', orcaAgentMod.buildQuestionCard('q', [{ label: '这是一个非常非常长的按钮文案' }], 't2').card.button_list[0].text.length <= 10, '');
+
+  // 选项超 6 个：无法做卡片（降级文本）
+  const seven = Array.from({ length: 7 }, (_, i) => ({ label: `选项${i + 1}` }));
+  eq('buildQuestionCard 超过 6 个选项返回 null（降级文本）', orcaAgentMod.buildQuestionCard('q', seven, 't3'), null);
+  eq('buildQuestionCard 空选项返回 null', orcaAgentMod.buildQuestionCard('q', [], 't4'), null);
+
+  // optionIndexOfButtonKey：事件回查
+  eq('optionIndexOfButtonKey 解析 q1_2 → 2', orcaAgentMod.optionIndexOfButtonKey('q1_2'), 2);
+  eq('optionIndexOfButtonKey 非本插件 key → -1', orcaAgentMod.optionIndexOfButtonKey('action_menu_x'), -1);
+  eq('optionIndexOfButtonKey 空值 → -1', orcaAgentMod.optionIndexOfButtonKey(''), -1);
+
+  // buildQuestionCardPicked：点击后的更新卡
+  const p1 = orcaAgentMod.buildQuestionCardPicked('测试环境', '选哪个环境？', 'orcaclaude-promp-ab12');
+  ok('buildQuestionCardPicked 生成已选提示', p1.card_type === 'button_interaction' && String(p1.sub_title_text).includes('已选择：测试环境') && p1.button_list.length === 1, JSON.stringify(p1).slice(0, 100));
+  // 0.4.5：更新卡必须带 task_id（企微 update_template_card 靠它定位原卡，缺了报 invalid Request Parameter）
+  eq('buildQuestionCardPicked 透传 task_id', p1.task_id, 'orcaclaude-promp-ab12');
+  const p2 = orcaAgentMod.buildQuestionCardPicked('环境', '选哪个？', '非法!字符+id');
+  eq('buildQuestionCardPicked 清洗非法 task_id 字符', p2.task_id, 'id');
+  const p3 = orcaAgentMod.buildQuestionCardPicked('环境', '选哪个？', '');
+  ok('buildQuestionCardPicked 空 task_id 兜底生成', /^q_\d+$/.test(p3.task_id), String(p3.task_id));
+  const pLong = orcaAgentMod.buildQuestionCardPicked('非常长的选项'.repeat(10), '问'.repeat(60), 'tid1');
+  ok('buildQuestionCardPicked 字段不超限',
+    pLong.main_title.title.length <= 26 && pLong.sub_title_text.length <= 112 && pLong.button_list[0].text.length <= 10,
+    JSON.stringify(pLong).slice(0, 200));
+}
+
+// ===========================================================================
+// 21) 企微卡片收不到修复（0.4.8）：chat_type / 跨平台会话库路径 / orca CLI 解析
+// ===========================================================================
+console.log('\n[21] 卡片投递修复（chat_type / 跨平台 DB / orca CLI）');
+{
+  // chat_type：单聊必须 1、群聊 2（不填企微优先按群聊解析，单聊 userid 被当群聊 id → 卡片投不到）
+  eq('normalizeChatType 单聊/群聊/缺省', [
+    connMod.normalizeChatType(1), connMod.normalizeChatType('group'), connMod.normalizeChatType(0),
+  ], [1, 2, 0]);
+
+  FakeSocket.instances.length = 0;
+  const conn = new connMod.WeComConn({
+    connectionId: 'c-card', botId: 'bot-card', secret: 'sec-card-123456', label: 'card',
+    onCallback: async () => {}, onStatus: () => {}, log: { info() {}, warn() {}, error() {} },
+    SocketImpl: FakeSocket, timers: fakeTimers(),
+  });
+  conn.start();
+  const sock = await waitFor(() => FakeSocket.instances[0]);
+  await waitFor(() => sock.sent.length > 0);
+  sock.ackAuth(0);
+  // 单聊发卡片
+  const cardP = conn.sendCard('zhangsan', { card_type: 'text_notice', main_title: { title: 't' } }, { chatType: 1 });
+  const cardFrame = await waitFor(() => sock.sent.find((f) => f.cmd === 'aibot_send_msg' && f.body.msgtype === 'template_card'));
+  ok('sendCard 单聊帧带 chat_type=1', !!cardFrame && cardFrame.body.chat_type === 1 && cardFrame.body.chatid === 'zhangsan', JSON.stringify(cardFrame?.body ?? null).slice(0, 160));
+  sock.ackReqId(cardFrame.headers.req_id);
+  eq('sendCard 回执 ok', (await cardP).ok, true);
+  // 群聊发 markdown
+  const mdP = conn.sendMarkdown('wr-group-1', 'hello', { chatType: 2 });
+  const mdFrame = await waitFor(() => sock.sent.find((f) => f.cmd === 'aibot_send_msg' && f.body.msgtype === 'markdown'));
+  ok('sendMarkdown 群聊帧带 chat_type=2', !!mdFrame && mdFrame.body.chat_type === 2, JSON.stringify(mdFrame?.body ?? null).slice(0, 160));
+  sock.ackReqId(mdFrame.headers.req_id);
+  eq('sendMarkdown 回执 ok', (await mdP).ok, true);
+  conn.stop();
+
+  // 会话库路径：跨平台候选 + ORCA_USER_DATA_PATH 优先 + 真库读取
+  const dbCands = orcaAgentMod.questionDbCandidates();
+  ok('questionDbCandidates 含平台默认路径',
+    process.platform === 'win32'
+      ? dbCands.some((p) => /agent-session-domain\.db$/.test(p))
+      : process.platform === 'darwin'
+        ? dbCands.some((p) => p.includes(path.join('Library', 'Application Support', 'orca', 'agent-session-domain.db')))
+        : dbCands.some((p) => p.includes(path.join('.config', 'orca', 'agent-session-domain.db'))),
+    JSON.stringify(dbCands));
+  const prevUserData = process.env.ORCA_USER_DATA_PATH;
+  const prevQDb = process.env.ORCA_QUESTION_DB;
+  process.env.ORCA_USER_DATA_PATH = path.join(SANDBOX, 'fake-user-data');
+  delete process.env.ORCA_QUESTION_DB;
+  ok('ORCA_USER_DATA_PATH 优先作为会话库目录',
+    orcaAgentMod.questionDbCandidates()[0] === path.join(SANDBOX, 'fake-user-data', 'agent-session-domain.db'),
+    JSON.stringify(orcaAgentMod.questionDbCandidates().slice(0, 2)));
+  if (prevUserData === undefined) delete process.env.ORCA_USER_DATA_PATH; else process.env.ORCA_USER_DATA_PATH = prevUserData;
+  if (prevQDb === undefined) delete process.env.ORCA_QUESTION_DB; else process.env.ORCA_QUESTION_DB = prevQDb;
+
+  // parseQuestionRow：多问题 / 多选时 options 在 questions[0].options
+  const parsed = orcaAgentMod.parseQuestionRow(JSON.stringify({
+    itemId: 'orca:q-1',
+    body: {
+      kind: 'question', question: '第一题', options: [],
+      questions: [{ id: 'q1', question: '第一题', options: [{ id: 'o1', label: 'A', description: 'descA' }, { id: 'o2', label: 'B' }] }],
+      resolution: { state: 'pending' },
+    },
+  }));
+  ok('parseQuestionRow 从 questions[0].options 取选项',
+    parsed.pending === true && parsed.itemId === 'orca:q-1' && parsed.options.length === 2 && parsed.options[0].label === 'A',
+    JSON.stringify(parsed));
+  const parsedResolved = orcaAgentMod.parseQuestionRow(JSON.stringify({
+    itemId: 'orca:q-2', body: { kind: 'question', question: 'x', options: [], resolution: { state: 'resolved' } },
+  }));
+  eq('parseQuestionRow 已解决 → pending=false', parsedResolved.pending, false);
+
+  // 真实 sqlite 库端到端：readQuestionState 能读到 pending question（跨平台路径 + 进程内读取）
+  let sqliteReady = false;
+  try {
+    const { DatabaseSync } = await import('node:sqlite');
+    const dbDir = path.join(SANDBOX, 'orca-db');
+    await fs.mkdir(dbDir, { recursive: true });
+    const dbFile = path.join(dbDir, 'agent-session-domain.db');
+    const db = new DatabaseSync(dbFile);
+    db.exec('CREATE TABLE journal_items (session_id TEXT, item_id TEXT, sequence INTEGER, kind TEXT, payload_json TEXT)');
+    const ins = db.prepare('INSERT INTO journal_items (session_id, item_id, sequence, kind, payload_json) VALUES (?, ?, ?, ?, ?)');
+    ins.run('sess-1', 'orca:q-1', 1, 'message', JSON.stringify({ itemId: 'orca:q-1', body: { kind: 'message', role: 'assistant', blocks: [{ type: 'text', text: 'hi' }] } }));
+    ins.run('sess-1', 'orca:q-2', 2, 'question', JSON.stringify({
+      itemId: 'orca:q-2',
+      body: {
+        kind: 'question', question: '要使用哪种部署方式？', options: [{ id: 'o1', label: '测试环境', description: '低风险验证' }],
+        questions: [{ id: 'q1', question: '要使用哪种部署方式？', options: [{ id: 'o1', label: '测试环境', description: '低风险验证' }] }],
+        resolution: { state: 'pending' },
+      },
+    }));
+    db.close();
+    process.env.ORCA_QUESTION_DB = dbFile;
+    const qs = await orcaAgentMod.readQuestionState('sess-1');
+    sqliteReady = true;
+    ok('readQuestionState 从真实 sqlite 库读出 pending question',
+      !!qs && qs.pending === true && qs.itemId === 'orca:q-2' && qs.text === '要使用哪种部署方式？' && qs.options.length === 1,
+      JSON.stringify(qs));
+    const qsOther = await orcaAgentMod.readQuestionState('sess-none');
+    eq('readQuestionState 无 question 行返回 null', qsOther, null);
+  } catch (err) {
+    console.log(`  skip readQuestionState 真实 sqlite 用例（${err?.message ?? err}）`);
+  } finally {
+    delete process.env.ORCA_QUESTION_DB;
+  }
+  void sqliteReady;
+
+  // orca CLI 候选路径：包含平台默认安装位置
+  const orcaBinMod = await import('../lib/orca-bin.mjs');
+  const bins = orcaBinMod.orcaBinCandidates();
+  ok('orcaBinCandidates 含平台默认 CLI 路径',
+    process.platform === 'win32'
+      ? bins.some((c) => /orca\.exe$/i.test(c.path))
+      : process.platform === 'darwin'
+        ? bins.some((c) => c.path === '/Applications/Orca.app/Contents/Resources/bin/orca')
+        : bins.some((c) => /\/orca$/.test(c.path)),
+    JSON.stringify(bins.map((c) => c.source + '=' + c.path).slice(0, 8)));
+  ok('orcaBinCandidates 含 ORCA_CLI_BIN_DIR 与 PATH 来源',
+    bins.some((c) => c.source === 'PATH') || bins.some((c) => c.source.startsWith('env:')),
+    JSON.stringify(bins.map((c) => c.source)));
+}
+
+// ===========================================================================
+// 22) 卡片选择回投后取消 Orca pending 问题卡（避免选择停留在 Orca Queue）
+// ===========================================================================
+console.log('\n[22] dismissQuestionPrompt（agentSession.cancel 取消 pending 问题卡）');
+{
+  // parseQuestionRow 带 revision
+  const parsedRev = orcaAgentMod.parseQuestionRow(JSON.stringify({
+    itemId: 'orca:q-9', revision: 7, body: { kind: 'question', question: 'x', resolution: { state: 'pending' } },
+  }));
+  eq('parseQuestionRow 带 revision', parsedRev.revision, 7);
+
+  // mutationFingerprint：键序无关 + 稳定 sha256
+  const f1 = orcaAgentMod.mutationFingerprint('agentSession.cancel', 'sid-1', { prompt: { itemId: 'i', expectedRevision: 1 } });
+  const f2 = orcaAgentMod.mutationFingerprint('agentSession.cancel', 'sid-1', { prompt: { expectedRevision: 1, itemId: 'i' } });
+  ok('mutationFingerprint 键序无关且为 sha256 hex', f1 === f2 && /^[0-9a-f]{64}$/.test(f1), f1);
+
+  // runtimeMetadataCandidates 含与库同目录的 orca-runtime.json
+  const metaCands = orcaAgentMod.runtimeMetadataCandidates();
+  ok('runtimeMetadataCandidates 含 orca-runtime.json',
+    metaCands.length > 0 && metaCands.every((p) => p.endsWith('orca-runtime.json')), JSON.stringify(metaCands.slice(0, 3)));
+
+  // 真实 sqlite + 假 runtime socket：验证 cancel 请求帧与结果
+  let sqliteOk = false;
+  try {
+    const net = await import('node:net');
+    const { DatabaseSync } = await import('node:sqlite');
+    const dir = path.join(SANDBOX, 'cancel-db');
+    await fs.mkdir(dir, { recursive: true });
+    const dbFile = path.join(dir, 'agent-session-domain.db');
+    const db = new DatabaseSync(dbFile);
+    db.exec('CREATE TABLE journal_items (session_id TEXT, item_id TEXT, sequence INTEGER, kind TEXT, payload_json TEXT, owner_fence INTEGER)');
+    const ins = db.prepare('INSERT INTO journal_items (session_id, item_id, sequence, kind, payload_json, owner_fence) VALUES (?, ?, ?, ?, ?, ?)');
+    ins.run('sess-c', 'orca:q-c', 1, 'question', JSON.stringify({
+      itemId: 'orca:q-c', revision: 3,
+      body: { kind: 'question', question: '选哪个？', options: [{ id: 'o1', label: 'A' }], resolution: { state: 'pending' } },
+    }), 5);
+    db.close();
+
+    const sockFile = path.join(SANDBOX, 'rt.sock');
+    const metaFile = path.join(dir, 'orca-runtime.json');
+    await fs.writeFile(metaFile, JSON.stringify({
+      runtimeId: 'rt-test', authToken: 'tok-test', transports: [{ kind: 'unix', endpoint: sockFile }],
+    }));
+    let captured = null;
+    const server = net.createServer((sock) => {
+      let buf = '';
+      sock.setEncoding('utf8');
+      sock.on('data', (c) => {
+        buf += c;
+        const i = buf.indexOf('\n');
+        if (i < 0) return;
+        captured = JSON.parse(buf.slice(0, i));
+        sock.write(`${JSON.stringify({ id: captured.id, ok: true, result: { ok: true, value: { cancelled: true } } })}\n`);
+      });
+    });
+    await new Promise((resolve) => server.listen(sockFile, resolve));
+    process.env.ORCA_QUESTION_DB = dbFile;
+    process.env.ORCA_RUNTIME_METADATA = metaFile;
+
+    const qs = await orcaAgentMod.readQuestionState('sess-c');
+    ok('readQuestionState 带 revision 与 owner_fence', !!qs && qs.revision === 3 && qs.fence === 5, JSON.stringify(qs));
+
+    const r = await orcaAgentMod.dismissQuestionPrompt('sess-c');
+    sqliteOk = true;
+    ok('dismissQuestionPrompt 成功取消 pending 问题卡', r.ok === true && r.cancelled === true, JSON.stringify(r));
+    ok('cancel 请求帧字段正确',
+      !!captured && captured.method === 'agentSession.cancel'
+      && captured.authToken === 'tok-test'
+      && captured.params.prompt.itemId === 'orca:q-c' && captured.params.prompt.expectedRevision === 3
+      && captured.params.envelope.sessionId === 'sess-c' && captured.params.envelope.expectedRuntimeFence === 5
+      && /^\d{13}-[0-9a-f]{32}$/.test(captured.params.envelope.clientOperationId)
+      && captured.params.envelope.payloadFingerprint === orcaAgentMod.mutationFingerprint('agentSession.cancel', 'sess-c', { prompt: { itemId: 'orca:q-c', expectedRevision: 3 } }),
+      JSON.stringify(captured?.params ?? null).slice(0, 300));
+
+    // itemId 不匹配 → 跳过不动手
+    const r2 = await orcaAgentMod.dismissQuestionPrompt('sess-c', { itemId: 'orca:other' });
+    ok('dismissQuestionPrompt 目标 itemId 不匹配时跳过', r2.ok === false && r2.skipped === true, JSON.stringify(r2));
+
+    // 已解决（无 pending）→ 跳过
+    const db2 = new DatabaseSync(dbFile);
+    db2.prepare('UPDATE journal_items SET payload_json = ? WHERE session_id = ?').run(JSON.stringify({
+      itemId: 'orca:q-c', revision: 4, body: { kind: 'question', question: '选哪个？', resolution: { state: 'resolved' } },
+    }), 'sess-c');
+    db2.close();
+    const r3 = await orcaAgentMod.dismissQuestionPrompt('sess-c');
+    ok('dismissQuestionPrompt 无 pending 问题时跳过', r3.ok === false && r3.skipped === true, JSON.stringify(r3));
+
+    await new Promise((resolve) => server.close(resolve));
+  } catch (err) {
+    console.log(`  skip dismissQuestionPrompt 真实 socket 用例（${err?.message ?? err}）`);
+  } finally {
+    delete process.env.ORCA_QUESTION_DB;
+    delete process.env.ORCA_RUNTIME_METADATA;
+  }
+  void sqliteOk;
+}
+
+// ===========================================================================
+// 23) dismiss 之后恢复 Orca 队列（agentSession.queuedMessagesResume，解决 Paused）
+// ===========================================================================
+console.log('\n[23] resumeQueuedMessages（agentSession.queuedMessagesResume 抬起队列暂停）');
+{
+  let resumeOk = false;
+  try {
+    const net = await import('node:net');
+    const dir = path.join(SANDBOX, 'resume-db');
+    await fs.mkdir(dir, { recursive: true });
+    const sockFile = path.join(SANDBOX, 'rt-resume.sock');
+    const metaFile = path.join(dir, 'orca-runtime.json');
+    await fs.writeFile(metaFile, JSON.stringify({
+      runtimeId: 'rt-test', authToken: 'tok-resume', transports: [{ kind: 'unix', endpoint: sockFile }],
+    }));
+    let captured = null;
+    let nextResumed = true;
+    const server = net.createServer((sock) => {
+      let buf = '';
+      sock.setEncoding('utf8');
+      sock.on('data', (c) => {
+        buf += c;
+        const i = buf.indexOf('\n');
+        if (i < 0) return;
+        captured = JSON.parse(buf.slice(0, i));
+        sock.write(`${JSON.stringify({ id: captured.id, ok: true, result: { ok: true, value: { resumed: nextResumed } } })}\n`);
+      });
+    });
+    await new Promise((resolve) => server.listen(sockFile, resolve));
+    process.env.ORCA_RUNTIME_METADATA = metaFile;
+
+    const r = await orcaAgentMod.resumeQueuedMessages('sess-r', 5);
+    resumeOk = true;
+    ok('resumeQueuedMessages 成功恢复队列', r.ok === true && r.resumed === true, JSON.stringify(r));
+    ok('resume 请求帧字段正确',
+      !!captured && captured.method === 'agentSession.queuedMessagesResume'
+      && captured.authToken === 'tok-resume'
+      && captured.params.envelope.sessionId === 'sess-r'
+      && captured.params.envelope.expectedRuntimeFence === 5
+      && /^\d{13}-[0-9a-f]{32}$/.test(captured.params.envelope.clientOperationId)
+      && captured.params.envelope.payloadFingerprint === orcaAgentMod.mutationFingerprint('agentSession.queuedMessagesResume', 'sess-r', {}),
+      JSON.stringify(captured?.params ?? null).slice(0, 300));
+
+    // 队列本来没暂停 → resumed:false，仍是 ok
+    nextResumed = false;
+    const r2 = await orcaAgentMod.resumeQueuedMessages('sess-r');
+    ok('resumeQueuedMessages 无暂停时 resumed=false', r2.ok === true && r2.resumed === false, JSON.stringify(r2));
+    ok('默认 fence 为 1', captured.params.envelope.expectedRuntimeFence === 1, String(captured?.params?.envelope?.expectedRuntimeFence));
+
+    await new Promise((resolve) => server.close(resolve));
+  } catch (err) {
+    console.log(`  skip resumeQueuedMessages 真实 socket 用例（${err?.message ?? err}）`);
+  } finally {
+    delete process.env.ORCA_RUNTIME_METADATA;
+  }
+  void resumeOk;
+
+  // 无 sessionId → 直接失败
+  const r3 = await orcaAgentMod.resumeQueuedMessages('');
+  ok('resumeQueuedMessages 缺 sessionId 返回失败', r3.ok === false, JSON.stringify(r3));
+}
+
+// ===========================================================================
+// 24) 卡片延迟优化（后台 wait 不阻塞 + 首分钟 600ms 快轮询 + abort 收口）
+// ===========================================================================
+console.log('\n[24] pollAnswer 延迟优化');
+{
+  const mockRun = async () => ({ ok: true, json: { result: { state: 'working', entries: [] } } });
+  // abort 立即收口（dispatchOrca 的后台 wait 捕到 refused 时用）
+  const rAbort = await orcaAgentMod.pollAnswer(mockRun, 'fake-session', Date.now() + 5_000, () => {}, async () => null, '', { abort: () => 'Orca 会话拒绝了该消息。' });
+  ok('pollAnswer abort 回调立即返回 __refused',
+    !!rAbort && rAbort.__refused === 'Orca 会话拒绝了该消息。', JSON.stringify(rAbort));
+
+  // 前 60s 间隔 600ms：mock 在 ~300ms 时才出现 pending question，应在 <1.5s 内检出
+  const t0 = Date.now();
+  let calls = 0;
+  const mockQ = async () => {
+    calls += 1;
+    return Date.now() - t0 >= 300
+      ? { pending: true, itemId: 'orca:q-fast', revision: 1, fence: 2, text: '快问', options: [{ id: 'a', label: 'A' }] }
+      : { pending: false };
+  };
+  const rFast = await orcaAgentMod.pollAnswer(mockRun, 'fake-session', Date.now() + 5_000, () => {}, mockQ);
+  const elapsed = Date.now() - t0;
+  ok('pollAnswer 首分钟快轮询：pending 出现在 <1.5s 内被检出',
+    !!rFast && !!rFast.__question && rFast.__question.itemId === 'orca:q-fast' && elapsed < 1_500,
+    `elapsed=${elapsed}ms calls=${calls}`);
+}
+
+// ===========================================================================
+// 25) 基线判定本轮回复（修复：刚发出消息 / 卡片未到时就把上一轮旧回复发回企微）
+// ===========================================================================
+console.log('\n[25] pollAnswer 基线过滤旧回复');
+{
+  const mockRun = async () => ({ ok: true, json: { result: { entries: [] } } });
+
+  // 发送后第一轮快照里最新 assistant 还是旧回复（seq 10 == baseline 10）→ 不能返回；
+  // 300ms 后 turn completed 且出现 seq 12 的新回复 → 返回新回复
+  const t0 = Date.now();
+  const mockProgress = async () => {
+    if (Date.now() - t0 < 300) {
+      return { question: null, turnState: 'completed', lastSequence: 10, assistant: { sequence: 10, text: '旧回复：收到！已确认你点选的测试完成' } };
+    }
+    return { question: null, turnState: 'completed', lastSequence: 12, assistant: { sequence: 12, text: '新回复：开始处理' } };
+  };
+  const r = await orcaAgentMod.pollAnswer(mockRun, 'fake-session', Date.now() + 5_000, () => {}, null, '', {
+    baselineSequence: 10, readProgress: mockProgress,
+  });
+  const elapsed = Date.now() - t0;
+  eq('pollAnswer 基线过滤旧 assistant，返回基线之后的新回复', r, '新回复：开始处理');
+  ok('pollAnswer 基线过滤旧 assistant 时确实等待了新回复（非立即返回）', elapsed >= 250, `elapsed=${elapsed}ms`);
+
+  // turn 仍在 running → 即使有 seq > 基线的新 assistant 文本也不提前返回；完成后才返回
+  const t1 = Date.now();
+  const mockRunning = async () => (Date.now() - t1 < 300
+    ? { question: null, turnState: 'running', lastSequence: 14, assistant: { sequence: 14, text: '半截回复' } }
+    : { question: null, turnState: 'completed', lastSequence: 14, assistant: { sequence: 14, text: '完整回复' } });
+  const rRun = await orcaAgentMod.pollAnswer(mockRun, 'fake-session', Date.now() + 5_000, () => {}, null, '', {
+    baselineSequence: 10, readProgress: mockRunning,
+  });
+  eq('pollAnswer turn=running 时等待，completed 后返回完整回复', rRun, '完整回复');
+
+  // 基线模式下 pending question 优先于 assistant 返回
+  const mockQProg = async () => ({
+    question: { pending: true, itemId: 'orca:q-base', text: '基线卡', options: [{ id: 'a', label: 'A' }], revision: 2, fence: 3 },
+    turnState: 'running', lastSequence: 15, assistant: null,
+  });
+  const rQ = await orcaAgentMod.pollAnswer(mockRun, 'fake-session', Date.now() + 5_000, () => {}, null, '', {
+    baselineSequence: 10, readProgress: mockQProg,
+  });
+  ok('pollAnswer 基线模式下仍优先返回 pending 卡片',
+    !!rQ && !!rQ.__question && rQ.__question.itemId === 'orca:q-base' && rQ.__question.revision === 2 && rQ.__question.fence === 3,
+    JSON.stringify(rQ).slice(0, 120));
+
+  // parseAssistantText：只取 assistant 的 text block
+  eq('parseAssistantText 抽取 text block',
+    orcaAgentMod.parseAssistantText(JSON.stringify({ body: { role: 'assistant', blocks: [{ type: 'text', text: ' 你好 ' }] } })), '你好');
+  eq('parseAssistantText 忽略 user 消息',
+    orcaAgentMod.parseAssistantText(JSON.stringify({ body: { role: 'user', blocks: [{ type: 'text', text: 'hi' }] } })), '');
+
+  // 真实 sqlite 库：readProgressState 读 lastSequence / turnState / 基线后的 assistant / pending question
+  try {
+    const { DatabaseSync } = await import('node:sqlite');
+    const dbDir = path.join(SANDBOX, 'orca-progress-db');
+    await fs.mkdir(dbDir, { recursive: true });
+    const dbFile = path.join(dbDir, 'agent-session-domain.db');
+    const db = new DatabaseSync(dbFile);
+    db.exec('CREATE TABLE journal_items (session_id TEXT, item_id TEXT, sequence INTEGER, kind TEXT, payload_json TEXT)');
+    const ins = db.prepare('INSERT INTO journal_items (session_id, item_id, sequence, kind, payload_json) VALUES (?, ?, ?, ?, ?)');
+    const sid = 'sess-progress';
+    ins.run(sid, 'm-old', 5, 'message', JSON.stringify({ body: { role: 'assistant', blocks: [{ type: 'text', text: '旧回复' }] } }));
+    ins.run(sid, 'm-new', 12, 'message', JSON.stringify({ body: { role: 'assistant', blocks: [{ type: 'text', text: '新回复' }] } }));
+    ins.run(sid, 'm-user', 13, 'message', JSON.stringify({ body: { role: 'user', blocks: [{ type: 'text', text: '测试' }] } }));
+    ins.run(sid, 't-1', 14, 'turn', JSON.stringify({ body: { kind: 'turn', state: 'running' } }));
+    ins.run(sid, 'q-1', 15, 'question', JSON.stringify({
+      itemId: 'q-1', revision: 3,
+      body: { kind: 'question', question: '选哪个？', options: [{ id: 'a', label: 'A' }], resolution: { state: 'pending' } },
+    }));
+    db.close();
+    const prevDb = process.env.ORCA_QUESTION_DB;
+    process.env.ORCA_QUESTION_DB = dbFile;
+    const prog = await orcaAgentMod.readProgressState(sid, 10);
+    if (prevDb === undefined) delete process.env.ORCA_QUESTION_DB; else process.env.ORCA_QUESTION_DB = prevDb;
+    ok('readProgressState 读出基线后 assistant / turnState / lastSequence',
+      !!prog && prog.assistant && prog.assistant.sequence === 12 && prog.assistant.text === '新回复'
+      && prog.turnState === 'running' && prog.lastSequence === 15,
+      JSON.stringify(prog).slice(0, 160));
+    ok('readProgressState 同时带出 pending question',
+      !!prog && !!prog.question && prog.question.pending === true && prog.question.itemId === 'q-1' && prog.question.revision === 3,
+      JSON.stringify(prog?.question ?? null).slice(0, 120));
+    const progOld = await orcaAgentMod.readProgressState(sid, 12);
+    eq('readProgressState 基线=12 时不再返回 seq 12 的旧 assistant', progOld?.assistant, null);
+  } catch (err) {
+    console.log(`  skip readProgressState 真实 sqlite 用例（${err?.message ?? err}）`);
+  }
 }
 
 // ---------------------------------------------------------------------------

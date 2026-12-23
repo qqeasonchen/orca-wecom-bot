@@ -1,6 +1,6 @@
 # WeCom Bot（企微机器人桥）
 
-让**每一个 Orca Bot、本机 Claude CLI 或 Orca 托管会话，都连接自己的企业微信「API 模式智能机器人」**：扫码即可创建/连接，企微消息进入队列后按派发模式逐条处理，处理结果再回传到企微原会话。
+让**每一个 Orca worktree、本机 Claude CLI 或 Orca 托管会话，都连接自己的企业微信「API 模式智能机器人」**：扫码即可创建/连接，企微消息进入队列后按派发模式逐条处理，处理结果再回传到企微原会话。
 
 ![WeCom Bot 面板：扫码新建连接、连接列表与脱敏日志](docs/panel.png)
 
@@ -11,6 +11,9 @@
   - **cloud（默认）** — 消息经 `webhook.call` 自动化交给 **Orca Bot**；Bot 通过本地 stdio MCP 工具 `wecom_bridge_complete` 把答复回传企微原会话。
   - **local** — 消息在本机 spawn **Claude CLI**（`claude -p … --output-format stream-json --dangerously-skip-permissions`）；适合无云环境的内网，结果流式回收后合并回复。
   - **orca** — 消息交给 **Orca 托管会话**（`orca agent launch/send/wait/read`）；每个企微会话绑定一个 Orca 会话（首条消息自动创建并记住），每轮对话在 Orca UI 里可见。
+  - **可点击问题卡片（orca 模式）** — agent 调用 AskUserQuestion 时推送企微**模板卡片**（button_interaction）：选项变按钮直接点，点击后卡片原位更新为「已选择：…」，选择自动回投 Orca 会话继续；卡片发不出去或选项超过 6 个时自动降级为编号文本。消息尾附桥接提示，引导 agent 调用真正的 AskUserQuestion 工具而不是手写编号列表。
+  - **可靠派发与回传（orca 模式）** — 企微会话 ↔ Orca 会话持久绑定，每轮对话在 Orca UI 可见。选择/新消息发出后会自动 dismiss 掉 Orca 中待回答的问题卡并恢复队列（`agentSession.cancel` + `queuedMessagesResume`），排队消息立刻派发，不会卡在 Queue 或 Paused；轮询以发送前记录的 journal 基线判定本轮回复，只认基线之后的新 assistant 且 turn 已结束，不会把上一轮旧回复当成本轮答复；前 60 秒 600ms 轮询，卡片延迟 ≤0.6s。
+  - **跨平台** — Orca 会话库（macOS `~/Library/Application Support/orca/`、Linux `~/.config/orca/`、`ORCA_USER_DATA_PATH` 优先）与 orca CLI（macOS `/Applications/Orca.app/Contents/Resources/bin/orca`、`ORCA_CLI_COMMAND`、PATH）均自动解析。
 - 扫码接入：扫一次即可创建/绑定企微机器人（二维码本地渲染，不经任何第三方服务）；也支持手动添加。
 - 文本消息按连接排队（FIFO，默认在途 1 条）逐条派发。
 - 零 npm 依赖、零构建：`main.mjs` 单进程 worker + 原生 `fetch` / `http` + 自带 RFC6455 WebSocket 客户端。
@@ -46,7 +49,7 @@ orca plugin dev load .
 orca plugin install . --json
 ```
 
-装好后在右侧边栏打开 **WeCom Bot** 面板，或在命令面板运行 `WeCom for Orca: 显示状态`。
+装好后在右侧边栏打开 **WeCom Bot** 面板，或在命令面板运行 `WeCom Bot for Orca: 显示状态`。
 插件 worker 启动后会自动：
 
 1. 在 `127.0.0.1` 上开一个本地回调服务（端口见设置 `callbackPort`，0 = 系统分配），写 `~/.orca-wecom-bot-bridge/runtime.json`（0600）。
@@ -282,6 +285,19 @@ orca plugin check .
 - [ ] 面板国际化（英文 UI）
 
 有想法或遇到问题，欢迎提 [Issue](https://github.com/qqeasonchen/orca-wecom-bot/issues)。
+
+## 11. 更新日志
+
+### v0.4.0（2026-12-23）
+- orca 模式：AskUserQuestion 变成企微可点击模板卡片（点击后原位更新、选择自动回投会话；卡片发不出或选项超过 6 个降级为编号文本；消息附桥接提示）
+- 选择/新消息发出后自动取消 Orca 中待回答的问题卡并恢复队列（`agentSession.cancel` + `agentSession.queuedMessagesResume`），解决「选择停在 Queue」与「Orca 里显示 Paused」
+- 卡片延迟优化：`agent wait` 改为后台只捕获 refused，前 60 秒 600ms 轮询，卡片延迟 ≤0.6s
+- 以 journal sequence 为基线判定本轮回复，不再把上一轮旧回复当成本轮答复
+- 跨平台与企微协议修复：会话库与 orca CLI 路径自动解析（macOS/Linux/Windows）、模板卡片补齐 `chat_type` 与字段长度限制、已发卡 itemId 去重防重发
+- 新增 orca 模式（Orca 托管 claude chat 会话，企微会话持久绑定，Orca UI 可见）
+
+### v0.3.5
+- cloud / local 双派发模式、扫码接入与手动添加、串行队列 / 超时 / 幂等回传、面板与脱敏日志
 
 ---
 

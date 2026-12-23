@@ -26,7 +26,8 @@ import { Queue } from './lib/queue.mjs';
 import { WeComConn, CONN_STATUS, statusLabel, GATEWAY_DEFAULT } from './lib/connections.mjs';
 import { postToBotWebhook, buildDispatchPayload, describeDispatchResult } from './lib/webhook.mjs';
 import { runLocalAgent, resolveClaudeBin } from './lib/local-agent.mjs';
-import { dispatchOrca } from './lib/orca-agent.mjs';
+import { dispatchOrca, sendOrcaMessage, waitForAnswer } from './lib/orca-agent.mjs';
+import { buildQuestionCard, buildQuestionCardPicked, optionIndexOfButtonKey, formatQuestionPrompt } from './lib/orca-agent.mjs';
 import { resolveOrcaBin, orcaBinCandidates, buildOrcaEnv } from './lib/orca-bin.mjs';
 import { startCallbackServer } from './lib/callback-server.mjs';
 import { writeRuntimeDescriptor, removeRuntimeDescriptor, installMcpBridge, mcpBridgePath } from './lib/runtime.mjs';
@@ -38,7 +39,7 @@ import {
   splitList, clampInt, clockText,
 } from './lib/util.mjs';
 
-export const PLUGIN_VERSION = '0.3.5';
+export const PLUGIN_VERSION = '0.4.0';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -426,6 +427,7 @@ export class Bridge {
         }),
         dedupe: new Map(),
         progressAt: new Map(),
+        pendingCards: new Map(),   // chatKey → {task_id, question, options, sessionId, sentAt}：等待用户点按钮的问题卡
       };
       await this.#restoreQueue(rt);
       this.conns.set(meta.id, rt);
@@ -577,8 +579,43 @@ export class Bridge {
     if (!rt?.conn?.online) return { ok: false, error: '连接不在线' };
     const chatid = chatIdOf(chatKey);
     if (!chatid) return { ok: false, error: 'chatKey 无效' };
-    const r = await rt.conn.sendMarkdown(chatid, text);
+    // 显式 chat_type：企微主动推送不填会「优先按群聊处理」，单聊（chatid=userid）必须给 1
+    const r = await rt.conn.sendMarkdown(chatid, text, { chatType: chatTypeOf(chatKey) === 'group' ? 2 : 1 });
     return r?.ok ? { ok: true } : { ok: false, error: r?.errmsg || `errcode ${r?.errcode}` };
+  }
+
+  /**
+   * 统一回传出口：普通文本走 markdown；AskUserQuestion 结构（answer.__question）优先发
+   * 企微可点击模板卡片，失败（或选项超 6 个）降级为编号文本。发卡片成功时登记
+   * chatKey → {task_id, question, options}，供 template_card_event 点击回查。
+   */
+  async #sendAnswer(rt, chatKey, answer, { sessionId = '' } = {}) {
+    const q = answer && typeof answer === 'object' ? answer.__question : null;
+    if (!q || !q.text) return this.#sendToChat(rt, chatKey, String(answer ?? ''));
+    const built = buildQuestionCard(q.text, q.options, q.itemId);
+    if (built) {
+      const chatid = chatIdOf(chatKey);
+      // 显式 chat_type：单聊必须 1，否则企微按群聊解析 userid，卡片投递失败（收不到）
+      const chatType = chatTypeOf(chatKey) === 'group' ? 2 : 1;
+      const r = await rt.conn?.sendCard?.(chatid, built.card, { chatType });
+      if (r && r.ok) {
+        // 登记待点击卡片（同 chatKey 覆盖：一个会话同时只有一张有效问题卡）
+        rt.pendingCards?.set(chatKey, {
+          task_id: built.task_id,
+          itemId: String(q.itemId || ''),
+          revision: Number(q.revision) || 0,
+          fence: Number(q.fence) || 0,
+          question: q.text,
+          options: Array.isArray(q.options) ? q.options : [],
+          sessionId: sessionId || q.sessionId || '',
+          sentAt: this.now(),
+        });
+        this.log.info(`[${rt.meta.name}] 已发问题卡片（task_id=${built.task_id.slice(0, 16)}… · ${chatKey} · chat_type=${chatType} · ${built.card.button_list.length} 个按钮）`);
+        return { ok: true, card: true };
+      }
+      this.log.warn(`[${rt.meta.name}] 问题卡片发送失败（${r?.errmsg ?? r?.errcode ?? '无回执'}），降级为文本。`);
+    }
+    return this.#sendToChat(rt, chatKey, formatQuestionPrompt(q.text, q.options));
   }
 
   // ------------------------------------------------------------ 入站消息
@@ -665,6 +702,7 @@ export class Bridge {
 
   async onEvent(rt, body, headers) {
     const evType = String(body?.event?.eventtype ?? body?.eventtype ?? '').toLowerCase();
+    if (evType === 'template_card_event') return this.#onCardEvent(rt, body, headers);
     if (evType !== 'enter_chat') return;
     const welcome = String(this.settings.groupWelcome ?? '').trim();
     if (!welcome) return;
@@ -672,6 +710,97 @@ export class Bridge {
     if (!reqId) return;
     const r = await rt.conn?.respondWelcome(reqId, welcome);
     if (r && !r.ok) this.log.warn(`[${rt.meta.name}] 发送欢迎语失败：${r.errmsg ?? r.errcode}`);
+  }
+
+  /**
+   * 问题卡片点击事件（template_card_event）。
+   * 企微要求 5 秒内响应，所以这里只做两件快事：
+   *   1) updateCard 把按钮更新成「已选」（用户立即看到反馈）；
+   *   2) 把选项内容组装成文本、异步 send 进绑定的 Orca 会话（不等待回合完成）。
+   * 防重复：同一 task_id 只投递一次（群聊里第二个人点同一张卡会被忽略）。
+   */
+  async #onCardEvent(rt, body, headers) {
+    // 长连接事件帧把卡片数据放在 event.template_card_event 下；兼容扁平结构（部分网关/版本直接放 event 下）
+    const ev = body?.event?.template_card_event || body?.event || {};
+    const reqId = callbackReqId(headers);
+    const chatKey = chatKeyOf(body);
+    const taskId = String(ev.task_id ?? '').trim();
+    const eventKey = String(ev.event_key ?? '').trim();
+    const idx = optionIndexOfButtonKey(eventKey);
+    this.log.info(
+      `[${rt.meta.name}] 卡片点击事件：chat=${chatKey || '?'} · task_id=${maskId(taskId, 8, 4)} · event_key=${eventKey || '?'}`
+      + `${body?.chattype === 'group' ? ' · 群聊' : ''}`,
+    );
+    if (idx < 0) return;   // 不是我们发出的选项按钮（如 action_menu 等），忽略
+
+    const rec = chatKey ? (rt.pendingCards?.get(chatKey) || null) : null;
+    // 没登记（插件重启丢失 / 已被点过 / chatKey 不匹配）→ 只更新卡片，不重复投递
+    const alreadyPicked = rec ? String(rec.task_id) !== taskId || rec.picked : true;
+    const opt = rec?.options?.[idx];
+    const label = opt ? String(opt.label ?? opt.id ?? '').trim() : `选项${idx + 1}`;
+    const clicker = String(body?.from?.userid ?? '').trim();
+
+    // 1) 更新卡片给用户即时反馈（5 秒约束内）
+    if (reqId) {
+      // taskId 必须透传：企微靠 update_template_card 里的 task_id 定位原卡，缺失会报 invalid Request Parameter
+      const card = buildQuestionCardPicked(label, rec?.question, taskId);
+      const r = await rt.conn?.updateCard?.(reqId, card);
+      if (r && !r.ok) this.log.warn(`[${rt.meta.name}] 更新卡片失败：${r.errmsg ?? r.errcode}`);
+    }
+
+    if (alreadyPicked || !rec) {
+      this.log.info(`[${rt.meta.name}] 卡片 ${maskId(taskId, 8, 4)} 无待投递记录或已点过，忽略重复点击。`);
+      return;
+    }
+
+    // 2) 标记已选 + 异步把选择作为用户消息投回 Orca 会话（不等回合）
+    rec.picked = true;
+    rt.pendingCards.set(chatKey, rec);
+    const sessionId = String(rec.sessionId || '');
+    if (!sessionId) {
+      this.log.warn(`[${rt.meta.name}] 卡片记录缺 sessionId，无法回投 Orca 会话（${chatKey}）。`);
+      return;
+    }
+    // 组装投递文本：普通用户回复编号的等价物，Claude 能对上选项；群聊带点击者身份
+    const choiceText = `（已点选企微卡片）选择：${idx + 1}. ${label}`
+      + (clicker && chatTypeOf(chatKey) === 'group' ? `\n（点击者：${clicker}）` : '');
+    const skipItemId = String(rec.itemId || '');
+    const revision = Number(rec.revision) || 0;
+    const fence = Number(rec.fence) || 0;
+    this.#sendChoiceToOrca(rt, chatKey, sessionId, choiceText, label, skipItemId, revision, fence).catch((err) => {
+      this.log.error(`[${rt.meta.name}] 卡片选择回投 Orca 失败：${formatError(err)}`);
+    });
+  }
+
+  /** 把卡片选择作为一条用户消息 send 进 Orca 会话，然后等待这一轮的新回复并回传企微。 */
+  async #sendChoiceToOrca(rt, chatKey, sessionId, choiceText, label, skipItemId = '', revision = 0, fence = 0) {
+    const sent = await sendOrcaMessage(sessionId, choiceText, '', { itemId: skipItemId, revision, fence });
+    if (!sent.ok) {
+      this.log.error(`[${rt.meta.name}] 选项回投 send 失败：${redact(sent.error)}`);
+      await this.#sendToChat(rt, chatKey, `⚠️ 你的选择「${label}」没能投回 Orca 会话，请在 Orca 界面里继续操作。`);
+      return;
+    }
+    if (sent.dismissed?.ok) {
+      if (sent.resumed?.ok && sent.resumed.resumed) {
+        this.log.info(`[${rt.meta.name}] 已取消 Orca 问题卡并恢复队列（Resume），选择消息继续派发。`);
+      } else {
+        this.log.info(`[${rt.meta.name}] 已取消 Orca 中待回答的问题卡（dismissed），排队的选择消息继续派发。`);
+        if (sent.resumed && !sent.resumed.ok) {
+          this.log.warn(`[${rt.meta.name}] 恢复 Orca 队列失败：${redact(sent.resumed.error || '未知原因')}（若 Orca 里显示 Paused，请点 Resume）`);
+        }
+      }
+    } else if (sent.dismissed && !sent.dismissed.skipped) {
+      this.log.warn(`[${rt.meta.name}] 取消 Orca 问题卡失败：${redact(sent.dismissed.error || '未知原因')}（选择消息可能停留在 Orca Queue）`);
+    }
+    this.log.info(`[${rt.meta.name}] 已把卡片选择回投 Orca 会话（${chatKey} · 会话 ${sessionId.slice(0, 8)}…）`);
+    const result = await waitForAnswer(sessionId, { timeoutMs: this.settings.requestTimeoutSec * 1000, skipItemId, baselineSequence: sent.baselineSequence });
+    if (result.ok) {
+      const r = await this.#sendAnswer(rt, chatKey, result.answer, { sessionId });
+      if (r.ok) this.log.info(`[${rt.meta.name}] 卡片选择后的回复已回传（${r.card ? '又是问题卡片' : '文本'} · ${chatKey}）`);
+      else this.log.error(`[${rt.meta.name}] 卡片选择后的回复回传失败：${redact(r.error)}`);
+    } else {
+      await this.#sendToChat(rt, chatKey, `❌ 处理你的选择「${label}」失败：${redact(result.error).slice(0, 500)}`);
+    }
   }
 
   async #seenOnce(rt, msgid) {
@@ -846,6 +975,9 @@ export class Bridge {
       this.#sendToChat(rt, item.chat_key, `⏳ ${String(text).slice(0, 800)}`).catch(() => {});
     };
     this.log.info(`[${rt.meta.name}] Orca 派发 ${requestId.slice(0, 12)}… → worktree ${worktree || '(默认)'}${pinnedSession ? ` · 绑定会话 ${pinnedSession.slice(0, 8)}…` : ''}（${item.chat_key}）`);
+    // DB 里上一张卡的 resolution 未翻转（企微点选不影响 Orca 界面状态）时，新消息轮询也会
+    // 读到它 —— 跳过已发过卡的 itemId，否则会用同一 task_id 重发，企微报 taskid has existed
+    const alreadyCardItemId = String(rt.pendingCards?.get(item.chat_key)?.itemId || '');
     const result = await dispatchOrca({
       text: item.text,
       chatKey: item.chat_key,
@@ -856,15 +988,19 @@ export class Bridge {
       bin: '',
       timeoutMs: this.settings.requestTimeoutSec * 1000,
       onProgress: throttled,
+      skipItemId: alreadyCardItemId,
     });
     if (result.ok) {
-      const answer = result.answer.trim() || '（Orca 会话已完成，但没有返回内容）';
-      const r = await this.#sendToChat(rt, item.chat_key, answer);
+      const answer = result.answer;
+      const isQuestion = !!(answer && typeof answer === 'object' && answer.__question);
+      const display = isQuestion ? formatQuestionPrompt(answer.__question.text, answer.__question.options)
+        : (String(answer).trim() || '（Orca 会话已完成，但没有返回内容）');
+      const r = await this.#sendAnswer(rt, item.chat_key, answer, { sessionId: result.sessionId });
       if (r.ok) {
         rt.queue.remove(requestId);
         this.#rememberTombstone(requestId);
         // 上下文由 Orca 会话原生维护：不把轮次写进插件自己的 history，避免双份上下文
-        this.log.info(`[${rt.meta.name}] Orca 会话完成 ${requestId.slice(0, 12)}…（${answer.length} 字${result.created ? ' · 新建会话' : ''}）`);
+        this.log.info(`[${rt.meta.name}] Orca 会话完成 ${requestId.slice(0, 12)}…（${isQuestion ? '问题卡片' : `${display.length} 字`}${result.created ? ' · 新建会话' : ''}）`);
       } else {
         this.log.error(`[${rt.meta.name}] 回传企微失败，等超时处理：${redact(r.error)}`);
       }
@@ -1169,7 +1305,7 @@ export class Bridge {
 
   #updateStatusBar() {
     const s = this.#statusOnly();
-    const text = s.total === 0 ? 'WeCom for Orca: Offline' : `WeCom for Orca: ${s.online}/${s.total} 在线`;
+    const text = s.total === 0 ? 'WeCom Bot for Orca: Offline' : `WeCom Bot for Orca: ${s.online}/${s.total} 在线`;
     const tone = s.online > 0 ? 'success' : (s.total > 0 ? 'warning' : 'neutral');
     try {
       const p = this.orca?.host?.call?.('statusBar.update', { id: 'wecom-bridge-status', text, tone });
@@ -1179,7 +1315,7 @@ export class Bridge {
 
   notify(title, body) {
     try {
-      const p = this.orca?.host?.call?.('notifications.show', { title: `WeCom for Orca ${title}`, body: redact(String(body ?? '')) });
+      const p = this.orca?.host?.call?.('notifications.show', { title: `WeCom Bot for Orca ${title}`, body: redact(String(body ?? '')) });
       if (p && typeof p.catch === 'function') p.catch(() => {});
     } catch { /* 忽略 */ }
   }
@@ -1424,6 +1560,7 @@ export class Bridge {
       dedupe: new Map(),
       dedupeLoaded: true,
       progressAt: new Map(),
+      pendingCards: new Map(),   // chatKey → {task_id, itemId, question, options, sessionId, sentAt}
     };
     this.conns.set(meta.id, rt);
     await this.#persistConnections();
