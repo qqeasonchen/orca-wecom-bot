@@ -1,6 +1,6 @@
 # WeCom Bot（企微机器人桥）
 
-让**每一个 Orca worktree、本机 Claude CLI 或 Orca 托管会话，都连接自己的企业微信「API 模式智能机器人」**：扫码即可创建/连接，企微消息进入队列后按派发模式逐条处理，处理结果再回传到企微原会话。
+**企微机器人 × Orca：无需登录 Orca Cloud（内网可用），扫码接入，支持卡片（AskUserQuestion 自动变企微可点击卡片，点选即回传），支持 Orca 托管会话 / 本机 Claude CLI（内网可用）/ Orca Cloud Bot。**
 
 ![WeCom Bot 面板：扫码新建连接、连接列表与脱敏日志](docs/panel.png)
 

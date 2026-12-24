@@ -1,6 +1,6 @@
 # WeCom Bot for Orca
 
-**Connect each Orca worktree (or a local Claude CLI, or an Orca-hosted chat session) to its own 企业微信 (WeCom) API-mode smart bot** over the official WebSocket long connection. Orca plugin v0.4.1.
+**WeCom bot × Orca — no Orca Cloud login needed (works on an intranet). Scan to connect; supports clickable question cards (AskUserQuestion becomes a WeCom card and a tap flows straight back), Orca-hosted sessions, the local Claude CLI (intranet-friendly), and Orca Cloud Bots.** Orca plugin v0.4.1.
 
 ![WeCom Bot panel: QR onboarding, connections, setup guide and redacted logs](docs/panel.png)
 

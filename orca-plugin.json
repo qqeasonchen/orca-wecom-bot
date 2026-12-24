@@ -5,7 +5,7 @@
   "publisher": "qqeasonchen",
   "name": "WeCom Bot for Orca",
   "version": "0.4.1",
-  "description": "企微 API 模式智能机器人（长连接）与 Orca 的桥：扫码接入，按连接选派发目标——orca 模式交给 Orca 托管 claude 会话（界面可见，AskUserQuestion 变企微可点击卡片、选择自动回传），local 模式在本机运行 claude CLI（内网可用、结果实时回传），cloud 模式经 Orca Cloud webhook 派发给 Orca Bot；支持会话绑定、串行队列与进度回传。",
+  "description": "企微机器人 × Orca：无需登录Orca Cloud（内网可用），扫码接入，支持卡片，支持 Orca 托管会话 / 本机 Claude CLI（内网可用）/ Orca Cloud Bot。",
   "author": {
     "name": "qqeasonchen",
     "url": "https://github.com/qqeasonchen"
