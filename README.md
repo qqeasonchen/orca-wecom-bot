@@ -1,6 +1,8 @@
-# WeCom Bot for Orca
+# Personal WeCom Bot for Orca
 
-**WeCom bot × Orca — no Orca Cloud login needed (works on an intranet). Scan to connect; supports clickable question cards (AskUserQuestion becomes a WeCom card and a tap flows straight back), Orca-hosted sessions, the local Claude CLI (intranet-friendly), and Orca Cloud Bots.** Orca plugin v0.4.1.
+> **Unofficial community plugin** — this project is independently developed by the community and is not affiliated with, sponsored by, or endorsed by Tencent or WeCom. “WeCom” is used only to describe the compatible API.
+
+**WeCom bot × Orca — no Orca Cloud login needed (works on an intranet). Scan to connect; supports clickable question cards (the agent ends its reply with an `orca-wecom-ask` block, which becomes a WeCom button card and a tap flows straight back as the next message), Orca-hosted sessions, the local Claude CLI (intranet-friendly), and Orca Cloud Bots.** Orca plugin v0.4.2.
 
 ![WeCom Bot panel: QR onboarding, connections, setup guide and redacted logs](docs/panel.png)
 
@@ -13,8 +15,8 @@
   - **cloud (default)** — messages go to an **Orca Bot** via its `webhook.call` automation; the Bot answers through the local stdio MCP server `wecom_bridge_complete` back into the WeCom conversation.
   - **local** — messages spawn a **local Claude CLI** (`claude -p ... --output-format stream-json --dangerously-skip-permissions`) on this machine; works in an intranet with no cloud, results stream back as they arrive.
   - **orca** — messages go to an **Orca-hosted chat session** (`orca agent launch/send/wait/read`); each WeCom conversation is bound to an Orca session that is created on first message and remembered, and every turn is visible in the Orca UI.
-- **Clickable question cards (orca mode)** — when the agent calls AskUserQuestion, the plugin pushes a WeCom `template_card` (button_interaction) instead of a numbered text list: options become buttons the user taps directly in WeCom, the tap is acknowledged in-place (card updates to "已选择：…") and fed back into the Orca session as the choice. Falls back to the numbered text prompt when the card cannot be sent or there are more than 6 options. Every forwarded message carries a bridge note that guides the agent to call the real AskUserQuestion tool rather than hand-writing numbered lists.
-- **Reliable dispatch and replies (orca mode)** — each WeCom conversation is persistently bound to an Orca chat session whose turns are visible in the Orca UI. After a choice/new message is sent, the plugin dismisses any pending question card and resumes Orca's queue (`agentSession.cancel` + `agentSession.queuedMessagesResume`) so the queued message dispatches immediately instead of sitting in Queue or Paused. Polling uses the journal `MAX(sequence)` baseline captured before sending and only accepts a new assistant message after that baseline once the latest turn has ended, so a stale previous reply is never sent back. Polling runs every 600ms for the first minute (card latency ≤0.6s).
+- **Clickable question cards (orca mode)** — when the agent needs a choice, it ends its reply with an `orca-wecom-ask` block (the bridge note appended to every message tells it to do this instead of calling AskUserQuestion). The plugin parses the block and pushes a WeCom `template_card` (button_interaction): options become buttons the user taps directly in WeCom, the tap is acknowledged in-place (card updates to "已选择：…") and the choice is sent back as a normal next message in the Orca session, dispatching immediately. Falls back to the numbered text prompt when the card cannot be sent or there are more than 6 options. If the agent still calls Orca's built-in AskUserQuestion, the plugin only forwards a text notice (that prompt can only be answered from the Orca desktop/mobile app) and never fakes an answer.
+- **Reliable dispatch and replies (orca mode)** — each WeCom conversation is persistently bound to an Orca chat session whose turns are visible in the Orca UI. Polling uses the journal `MAX(sequence)` baseline captured before sending and only accepts a new assistant message after that baseline once the latest turn has ended, so a stale previous reply is never sent back. Polling runs every 600ms for the first minute (card latency ≤0.6s). The plugin never reads `orca-runtime.json` and never calls Orca's internal runtime socket RPCs.
 - **Cross-platform** — the Orca session DB (macOS `~/Library/Application Support/orca/`, Linux `~/.config/orca/`, or `ORCA_USER_DATA_PATH`) and the `orca` CLI (macOS app bundle, `ORCA_CLI_COMMAND`, PATH) are resolved automatically.
 - QR onboarding: scan once to create/bind the WeCom bot (QR rendered locally, never sent to a third-party service). Manual add is also supported.
 - Text messages are queued per connection (FIFO, one in flight by default) and dispatched one by one.
@@ -46,7 +48,7 @@ orca plugin dev load .
 orca plugin install . --json
 ```
 
-Open the **WeCom Bot** panel from the right sidebar, or run `WeCom Bot for Orca: Show Status` from the command palette.
+Open the **WeCom Bot** panel from the right sidebar, or run `Personal WeCom Bot for Orca: Show Status` from the command palette.
 
 On start the worker listens on `127.0.0.1` (ephemeral port by default), writes `~/.orca-wecom-bot-bridge/runtime.json` (0600), and keeps a stable copy of the MCP bridge at `~/.orca-wecom-bot-bridge/mcp-bridge.mjs` (0644) so Bot-side MCP registrations survive plugin upgrades.
 
@@ -97,6 +99,8 @@ No webhook / automation needed for these two modes — just flip the dispatch mo
 
 - **local** — set `dispatchMode` to `local` on the connection (or globally). Optionally set `agentBin` (default: resolve `claude` from PATH and common install locations), `agentModel`, `agentCwd`, `agentExtraArgs`. Each message runs a non-interactive Claude CLI; the answer streams back and is assembled before replying to WeCom.
 - **orca** — set `dispatchMode` to `orca` and pick a worktree (and optionally an existing session) in the panel dropdowns. The CLI path is resolved automatically (`ORCA_CLI_BIN` env → derived from the host executable → `%LOCALAPPDATA%\Programs\Orca\resources\bin\orca.exe`), and the plugin injects `APPDATA` into the spawned CLI so it can reach the daemon token even when the host environment is trimmed. Each WeCom conversation is bound to an Orca chat session (created on first message; persisted via `storage:own`).
+- **Read-only session DB access (temporary workaround, disclosed)** — orca mode opens Orca's `agent-session-domain.db` **strictly read-only** (`{ readOnly: true }`, `SELECT` only, never writes, no read-write fallback): on Windows `%APPDATA%\orca\`, macOS `~/Library/Application Support/orca/`, Linux `~/.config/orca/` (override with `ORCA_USER_DATA_PATH` / `ORCA_QUESTION_DB`). It reads `journal_items` for the active bound session only — a pending `AskUserQuestion`, the latest turn state, and new assistant messages after the send baseline `sequence`. When `node:sqlite` is unavailable, the spawn fallback runs a **static** inline script with the DB path / sessionId / baseline passed via `process.argv`, also opened read-only. The plugin **does not read** `orca-runtime.json` `authToken` and **does not call** any Orca internal runtime socket RPC. This direct read-only DB access is a temporary workaround until a Host API / `orca agent read` exposes question items.
+- **Question flow** — the `orca-wecom-ask` block is emitted at the end of a normal assistant turn, and a tap is sent back as a normal new message via `orca agent send`, so no pending question can block the session Queue or leave it Paused. If the agent still calls AskUserQuestion, the plugin forwards a text notice asking the user to answer in the Orca desktop app (Orca only lets desktop/mobile users answer).
 
 ### Dropdown troubleshooting
 
@@ -166,6 +170,7 @@ Binds `127.0.0.1` only, `Authorization: Bearer <random token>`:
 - **Local callback**: binds `127.0.0.1` only, fresh random Bearer token per start, `runtime.json` mode 0600, deleted on worker stop.
 - **QR**: rendered locally as SVG; `auth_url` never leaves the machine.
 - **CLI subprocesses**: local/orca mode CLIs inherit the plugin environment plus the `APPDATA` fix; no credentials are injected.
+- **Read-only Orca session DB**: orca mode opens `agent-session-domain.db` with `{ readOnly: true }` and runs `SELECT` only on the bound session's `journal_items` (pending question, turn state, assistant messages after the baseline); it never writes to the DB. The spawn fallback script is static and receives its arguments via `process.argv`. It does not read `orca-runtime.json` and does not connect to Orca's internal runtime socket. See Setup — local and orca modes.
 
 ## Known limits
 
@@ -214,6 +219,13 @@ Zero npm dependencies; `node_modules` is not committed.
 Ideas or issues? Open one at [github.com/qqeasonchen/orca-wecom-bot/issues](https://github.com/qqeasonchen/orca-wecom-bot/issues).
 
 ## Changelog
+
+### v0.4.2 (2026-12-25)
+Changes requested by the Orca community plugin directory review:
+- Removed all code that reads `orca-runtime.json` `authToken` and calls Orca's mutating internal runtime socket RPCs (`agentSession.cancel` / `agentSession.queuedMessagesResume`)
+- Clickable cards now parse an `orca-wecom-ask` block at the end of the agent's reply; a tap is sent back as a normal new message, so there is no pending question and no Queue / Paused stall. If the agent still calls AskUserQuestion, the plugin only sends a text notice asking the user to answer in the Orca desktop app
+- `agent-session-domain.db` access is strictly read-only (read-write fallback removed); spawn helpers are static scripts receiving DB path / sessionId / baseline via `process.argv`; this read-only access is documented in the READMEs
+- Plugin renamed to `Personal WeCom Bot for Orca`; the description and READMEs state clearly that this is an unofficial community plugin, not affiliated with or endorsed by Tencent / WeCom
 
 ### v0.4.1 (2026-12-23)
 > Same content as the original v0.4.0 build. `v0.4.0` was previously pinned to an earlier commit in the Orca community directory (first-seen-wins), so moving that tag is refused; this release re-publishes the build under a fresh version.

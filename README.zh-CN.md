@@ -1,6 +1,8 @@
-# WeCom Bot（企微机器人桥）
+# Personal WeCom Bot for Orca（非官方企微机器人桥）
 
-**企微机器人 × Orca：无需登录 Orca Cloud（内网可用），扫码接入，支持卡片（AskUserQuestion 自动变企微可点击卡片，点选即回传），支持 Orca 托管会话 / 本机 Claude CLI（内网可用）/ Orca Cloud Bot。**
+> **非官方社区插件**：本项目由社区独立开发，与腾讯、企业微信（WeCom）及其关联公司无任何隶属、合作、赞助或背书关系；名称与文档中的“企业微信 / WeCom”仅用于说明所对接的官方 API，不代表官方出品或认可。
+
+**企微机器人 × Orca：无需登录 Orca Cloud（内网可用），扫码接入，支持可点击卡片（agent 在回复末尾附 `orca-wecom-ask` 选项块即渲染成企微按钮卡片，点选后作为下一条消息回传），支持 Orca 托管会话 / 本机 Claude CLI（内网可用）/ Orca Cloud Bot。**
 
 ![WeCom Bot 面板：扫码新建连接、连接列表与脱敏日志](docs/panel.png)
 
@@ -11,8 +13,8 @@
   - **cloud（默认）** — 消息经 `webhook.call` 自动化交给 **Orca Bot**；Bot 通过本地 stdio MCP 工具 `wecom_bridge_complete` 把答复回传企微原会话。
   - **local** — 消息在本机 spawn **Claude CLI**（`claude -p … --output-format stream-json --dangerously-skip-permissions`）；适合无云环境的内网，结果流式回收后合并回复。
   - **orca** — 消息交给 **Orca 托管会话**（`orca agent launch/send/wait/read`）；每个企微会话绑定一个 Orca 会话（首条消息自动创建并记住），每轮对话在 Orca UI 里可见。
-  - **可点击问题卡片（orca 模式）** — agent 调用 AskUserQuestion 时推送企微**模板卡片**（button_interaction）：选项变按钮直接点，点击后卡片原位更新为「已选择：…」，选择自动回投 Orca 会话继续；卡片发不出去或选项超过 6 个时自动降级为编号文本。消息尾附桥接提示，引导 agent 调用真正的 AskUserQuestion 工具而不是手写编号列表。
-  - **可靠派发与回传（orca 模式）** — 企微会话 ↔ Orca 会话持久绑定，每轮对话在 Orca UI 可见。选择/新消息发出后会自动 dismiss 掉 Orca 中待回答的问题卡并恢复队列（`agentSession.cancel` + `queuedMessagesResume`），排队消息立刻派发，不会卡在 Queue 或 Paused；轮询以发送前记录的 journal 基线判定本轮回复，只认基线之后的新 assistant 且 turn 已结束，不会把上一轮旧回复当成本轮答复；前 60 秒 600ms 轮询，卡片延迟 ≤0.6s。
+  - **可点击问题卡片（orca 模式）** — agent 需要对方做选择时，在回复末尾附一个 `orca-wecom-ask` 选项块（消息尾的桥接提示会引导它这样输出，而不是调用 AskUserQuestion）；插件解析后推送企微**模板卡片**（button_interaction）：选项变按钮直接点，点击后卡片原位更新为「已选择：…」，选择作为普通的下一轮消息回投 Orca 会话，立刻派发；卡片发不出去或选项超过 6 个时自动降级为编号文本。若 agent 仍调用 Orca 内置 AskUserQuestion，插件只发出提示文本（该问题只能在 Orca 桌面端/移动端作答），不会伪造回答。
+  - **可靠派发与回传（orca 模式）** — 企微会话 ↔ Orca 会话持久绑定，每轮对话在 Orca UI 可见。轮询以发送前记录的 journal 基线判定本轮回复，只认基线之后的新 assistant 且 turn 已结束，不会把上一轮旧回复当成本轮答复；前 60 秒 600ms 轮询，卡片延迟 ≤0.6s。插件不读取 `orca-runtime.json`，不调用 Orca 内部 runtime socket 的任何 RPC。
   - **跨平台** — Orca 会话库（macOS `~/Library/Application Support/orca/`、Linux `~/.config/orca/`、`ORCA_USER_DATA_PATH` 优先）与 orca CLI（macOS `/Applications/Orca.app/Contents/Resources/bin/orca`、`ORCA_CLI_COMMAND`、PATH）均自动解析。
 - 扫码接入：扫一次即可创建/绑定企微机器人（二维码本地渲染，不经任何第三方服务）；也支持手动添加。
 - 文本消息按连接排队（FIFO，默认在途 1 条）逐条派发。
@@ -49,7 +51,7 @@ orca plugin dev load .
 orca plugin install . --json
 ```
 
-装好后在右侧边栏打开 **WeCom Bot** 面板，或在命令面板运行 `WeCom Bot for Orca: 显示状态`。
+装好后在右侧边栏打开 **WeCom Bot** 面板，或在命令面板运行 `Personal WeCom Bot for Orca: 显示状态`。
 插件 worker 启动后会自动：
 
 1. 在 `127.0.0.1` 上开一个本地回调服务（端口见设置 `callbackPort`，0 = 系统分配），写 `~/.orca-wecom-bot-bridge/runtime.json`（0600）。
@@ -119,6 +121,8 @@ orca automations create --bot <BotName> --name "企业微信 Bot 桥接" --runs-
 - **CLI 路径自动解析**（三级）：`ORCA_CLI_BIN` 环境变量 → 由插件宿主可执行文件推导（`<exe 目录>/resources/bin/orca.exe` 及其上一级）→ `%LOCALAPPDATA%\Programs\Orca\resources\bin\orca.exe`。
 - **APPDATA 兼容**：插件宿主进程 spawn 出来的 CLI 可能缺 `APPDATA` 环境变量，导致 orca CLI 报 `runtime_unavailable: APPDATA is not set`（daemon token 在 `%APPDATA%\orca\daemon\`）。插件会从 `USERPROFILE` 推导并注入（0.3.5 修复），无需手动设置。
 - **会话绑定**：每个企微会话（`single:<userid>` / `group:<chatid>`）绑定一个 Orca 会话，首条消息自动创建，之后持续复用；绑定关系存 `storage:own`，插件重启后仍有效。每轮对话在 Orca UI 里可见。
+- **只读打开会话库（临时方案，已披露）**：orca 模式以**严格只读**方式（`readOnly: true`，只执行 `SELECT`，绝不写入，也没有读写模式回退）打开 Orca 的 `agent-session-domain.db`（Windows `%APPDATA%\orca\`、macOS `~/Library/Application Support/orca/`、Linux `~/.config/orca/`；可用 `ORCA_USER_DATA_PATH` 或 `ORCA_QUESTION_DB` 覆盖），只读当前绑定会话的 `journal_items`：检测 pending 的 `AskUserQuestion`、读取最新 turn 状态、以及发送基线 `sequence` 之后的新 assistant 文本。`node:sqlite` 不可用时的 spawn 兜底读取脚本也是静态字符串，库路径 / sessionId / baseline 全部通过 `process.argv` 传入，同样只以只读模式打开。插件**不读取** `orca-runtime.json` 的 `authToken`，**不连接/不调用** Orca 内部 runtime socket 的任何 RPC。该只读库访问是临时方案，直到 Orca Host API / `orca agent read` 暴露问题条目。
+- **问题与选题流程**：`orca-wecom-ask` 选项块随回合正常结束一起输出，点选结果作为普通新消息 `orca agent send` 进会话，因此不会出现 pending 问题把消息卡在 Queue 或让队列变成 Paused。若 agent 仍调用了 AskUserQuestion，插件只把问题转成文本提示用户去 Orca 桌面端作答（Orca 只允许桌面端/移动端的人回答）。
 
 ### 面板下拉排障
 
@@ -226,6 +230,7 @@ Secret 只从 worker 内存进入 `secrets:own`，**全程不回显到面板**�
 - **本地回调**：只监听 `127.0.0.1`，每次启动换一个随机 Bearer token，`runtime.json` 权限 0600，worker 停止时删除。
 - **二维码**：在本地生成 SVG，`auth_url` 不会发往任何第三方。
 - **CLI 子进程**：local/orca 模式 spawn 的 CLI 继承插件环境并补齐 `APPDATA`，不额外注入任何凭证。
+- **只读访问 Orca 会话库**：orca 模式只读打开 `agent-session-domain.db`（`readOnly: true`，仅 `SELECT`）读取当前绑定会话的 `journal_items`（pending 问题、turn 状态、基线后的 assistant 文本），不写库；spawn 兜底脚本静态化、参数走 `process.argv`。不读取 `orca-runtime.json`，不直连 Orca 内部 runtime socket。详见 3b 节。
 
 ---
 
@@ -287,6 +292,13 @@ orca plugin check .
 有想法或遇到问题，欢迎提 [Issue](https://github.com/qqeasonchen/orca-wecom-bot/issues)。
 
 ## 11. 更新日志
+
+### v0.4.2（2026-12-25）
+按 Orca 社区插件目录审核意见调整：
+- 移除读取 `orca-runtime.json` `authToken` 与调用 Orca 内部 runtime socket 私有 RPC（`agentSession.cancel` / `agentSession.queuedMessagesResume`）的全部代码
+- 可点击卡片改为解析 agent 回复末尾的 `orca-wecom-ask` 选项块；点选结果作为普通新消息回传，不产生 pending question，因此不会卡 Queue / Paused；若 agent 仍调用 AskUserQuestion，只发文本提示让用户去 Orca 桌面端作答
+- `agent-session-domain.db` 访问严格只读（移除读写模式回退）；spawn 兜底脚本改为静态字符串，库路径 / sessionId / baseline 经 `process.argv` 传入；在 README 披露该只读访问
+- 插件名称改为 `Personal WeCom Bot for Orca`，描述与 README 明确标注为非官方社区插件，与腾讯 / 企业微信无隶属或背书关系
 
 ### v0.4.1（2026-12-23）
 > 内容与原 v0.4.0 构建一致。`v0.4.0` 这个 tag 早前已被 Orca 社区插件目录锁定到旧提交（first-seen-wins，移动 tag 会被拒绝），因此用新版本号重新发布同一份构建。

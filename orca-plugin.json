@@ -3,9 +3,9 @@
   "manifestVersion": 2,
   "id": "wecom-bot-bridge",
   "publisher": "qqeasonchen",
-  "name": "WeCom Bot for Orca",
-  "version": "0.4.1",
-  "description": "企微机器人 × Orca：无需登录Orca Cloud（内网可用），扫码接入，支持卡片，支持 Orca 托管会话 / 本机 Claude CLI（内网可用）/ Orca Cloud Bot。",
+  "name": "Personal WeCom Bot for Orca",
+  "version": "0.4.2",
+  "description": "非官方社区插件（与腾讯/企业微信无隶属或背书关系）：企微机器人 × Orca，无需登录 Orca Cloud（内网可用），扫码接入，支持卡片，支持 Orca 托管会话 / 本机 Claude CLI / Orca Cloud Bot。",
   "author": {
     "name": "qqeasonchen",
     "url": "https://github.com/qqeasonchen"
@@ -21,31 +21,31 @@
     "panels": [
       {
         "id": "main",
-        "title": "WeCom Bot for Orca",
+        "title": "Personal WeCom Bot for Orca",
         "entry": "panel/index.html"
       }
     ],
     "commands": [
       {
         "id": "wecom.bot.status",
-        "title": "WeCom Bot for Orca: 显示状态"
+        "title": "Personal WeCom Bot for Orca: 显示状态"
       },
       {
         "id": "wecom.bot.connect",
-        "title": "WeCom Bot for Orca: 连接所有已配置连接"
+        "title": "Personal WeCom Bot for Orca: 连接所有已配置连接"
       },
       {
         "id": "wecom.bot.disconnect",
-        "title": "WeCom Bot for Orca: 断开所有连接"
+        "title": "Personal WeCom Bot for Orca: 断开所有连接"
       }
     ],
     "statusBarItems": [
       {
         "id": "wecom-bridge-status",
-        "text": "WeCom Bot for Orca: Offline",
+        "text": "Personal WeCom Bot for Orca: Offline",
         "icon": "bot",
         "tone": "neutral",
-        "tooltip": "WeCom Bot for Orca（企业微信）：点击显示状态",
+        "tooltip": "Personal WeCom Bot for Orca（企业微信）：点击显示状态",
         "command": "wecom.bot.status"
       }
     ],
@@ -184,8 +184,8 @@
   "screenshots": [
     {
       "path": "docs/panel.png",
-      "alt": "WeCom Bot for Orca 面板：扫码新建连接、连接列表与脱敏日志",
-      "caption": "WeCom Bot for Orca 面板"
+      "alt": "Personal WeCom Bot for Orca 面板：扫码新建连接、连接列表与脱敏日志",
+      "caption": "Personal WeCom Bot for Orca 面板"
     }
   ]
 }

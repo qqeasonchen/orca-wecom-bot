@@ -39,7 +39,7 @@ import {
   splitList, clampInt, clockText,
 } from './lib/util.mjs';
 
-export const PLUGIN_VERSION = '0.4.1';
+export const PLUGIN_VERSION = '0.4.2';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -603,8 +603,6 @@ export class Bridge {
         rt.pendingCards?.set(chatKey, {
           task_id: built.task_id,
           itemId: String(q.itemId || ''),
-          revision: Number(q.revision) || 0,
-          fence: Number(q.fence) || 0,
           question: q.text,
           options: Array.isArray(q.options) ? q.options : [],
           sessionId: sessionId || q.sessionId || '',
@@ -765,32 +763,18 @@ export class Bridge {
     const choiceText = `（已点选企微卡片）选择：${idx + 1}. ${label}`
       + (clicker && chatTypeOf(chatKey) === 'group' ? `\n（点击者：${clicker}）` : '');
     const skipItemId = String(rec.itemId || '');
-    const revision = Number(rec.revision) || 0;
-    const fence = Number(rec.fence) || 0;
-    this.#sendChoiceToOrca(rt, chatKey, sessionId, choiceText, label, skipItemId, revision, fence).catch((err) => {
+    this.#sendChoiceToOrca(rt, chatKey, sessionId, choiceText, label, skipItemId).catch((err) => {
       this.log.error(`[${rt.meta.name}] 卡片选择回投 Orca 失败：${formatError(err)}`);
     });
   }
 
   /** 把卡片选择作为一条用户消息 send 进 Orca 会话，然后等待这一轮的新回复并回传企微。 */
-  async #sendChoiceToOrca(rt, chatKey, sessionId, choiceText, label, skipItemId = '', revision = 0, fence = 0) {
-    const sent = await sendOrcaMessage(sessionId, choiceText, '', { itemId: skipItemId, revision, fence });
+  async #sendChoiceToOrca(rt, chatKey, sessionId, choiceText, label, skipItemId = '') {
+    const sent = await sendOrcaMessage(sessionId, choiceText);
     if (!sent.ok) {
       this.log.error(`[${rt.meta.name}] 选项回投 send 失败：${redact(sent.error)}`);
       await this.#sendToChat(rt, chatKey, `⚠️ 你的选择「${label}」没能投回 Orca 会话，请在 Orca 界面里继续操作。`);
       return;
-    }
-    if (sent.dismissed?.ok) {
-      if (sent.resumed?.ok && sent.resumed.resumed) {
-        this.log.info(`[${rt.meta.name}] 已取消 Orca 问题卡并恢复队列（Resume），选择消息继续派发。`);
-      } else {
-        this.log.info(`[${rt.meta.name}] 已取消 Orca 中待回答的问题卡（dismissed），排队的选择消息继续派发。`);
-        if (sent.resumed && !sent.resumed.ok) {
-          this.log.warn(`[${rt.meta.name}] 恢复 Orca 队列失败：${redact(sent.resumed.error || '未知原因')}（若 Orca 里显示 Paused，请点 Resume）`);
-        }
-      }
-    } else if (sent.dismissed && !sent.dismissed.skipped) {
-      this.log.warn(`[${rt.meta.name}] 取消 Orca 问题卡失败：${redact(sent.dismissed.error || '未知原因')}（选择消息可能停留在 Orca Queue）`);
     }
     this.log.info(`[${rt.meta.name}] 已把卡片选择回投 Orca 会话（${chatKey} · 会话 ${sessionId.slice(0, 8)}…）`);
     const result = await waitForAnswer(sessionId, { timeoutMs: this.settings.requestTimeoutSec * 1000, skipItemId, baselineSequence: sent.baselineSequence });
@@ -1305,7 +1289,7 @@ export class Bridge {
 
   #updateStatusBar() {
     const s = this.#statusOnly();
-    const text = s.total === 0 ? 'WeCom Bot for Orca: Offline' : `WeCom Bot for Orca: ${s.online}/${s.total} 在线`;
+    const text = s.total === 0 ? 'Personal WeCom Bot for Orca: Offline' : `Personal WeCom Bot for Orca: ${s.online}/${s.total} 在线`;
     const tone = s.online > 0 ? 'success' : (s.total > 0 ? 'warning' : 'neutral');
     try {
       const p = this.orca?.host?.call?.('statusBar.update', { id: 'wecom-bridge-status', text, tone });
@@ -1315,7 +1299,7 @@ export class Bridge {
 
   notify(title, body) {
     try {
-      const p = this.orca?.host?.call?.('notifications.show', { title: `WeCom Bot for Orca ${title}`, body: redact(String(body ?? '')) });
+      const p = this.orca?.host?.call?.('notifications.show', { title: `Personal WeCom Bot for Orca ${title}`, body: redact(String(body ?? '')) });
       if (p && typeof p.catch === 'function') p.catch(() => {});
     } catch { /* 忽略 */ }
   }
