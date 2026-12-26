@@ -2,7 +2,7 @@
 
 > **Unofficial community plugin** — this project is independently developed by the community and is not affiliated with, sponsored by, or endorsed by Tencent or WeCom. “WeCom” is used only to describe the compatible API.
 
-**WeCom bot × Orca — no Orca Cloud login needed (works on an intranet). Scan to connect; supports clickable question cards (the agent ends its reply with an `orca-wecom-ask` block, which becomes a WeCom button card and a tap flows straight back as the next message), Orca-hosted sessions, the local Claude CLI (intranet-friendly), and Orca Cloud Bots.** Orca plugin v0.4.2.
+**WeCom bot × Orca — three modes: Orca-hosted sessions (Claude Code / Codex), local Claude Code · Codex CLI, or Orca Cloud Bot. No Orca Cloud login needed, works on an intranet; scan to connect; supports WeCom card selection.**
 
 ![WeCom Bot panel: QR onboarding, connections, setup guide and redacted logs](docs/panel.png)
 
@@ -11,10 +11,10 @@
 ## What it does
 
 - One plugin manages N connections; each connection = one WeCom bot (BotID + Secret) + one dispatch target.
-- **Dispatch modes (per connection, or globally):**
+- **Dispatch modes (chosen per connection when creating or editing it):**
   - **cloud (default)** — messages go to an **Orca Bot** via its `webhook.call` automation; the Bot answers through the local stdio MCP server `wecom_bridge_complete` back into the WeCom conversation.
-  - **local** — messages spawn a **local Claude CLI** (`claude -p ... --output-format stream-json --dangerously-skip-permissions`) on this machine; works in an intranet with no cloud, results stream back as they arrive.
-  - **orca** — messages go to an **Orca-hosted chat session** (`orca agent launch/send/wait/read`); each WeCom conversation is bound to an Orca session that is created on first message and remembered, and every turn is visible in the Orca UI.
+  - **local** — messages spawn a **local Claude CLI** (`claude -p ... --output-format stream-json --verbose`) or **Codex CLI** (`codex exec --json --skip-git-repo-check -`, prompt passed via stdin) on this machine, selected by the per-connection `localAgent` field (`claude` / `codex`, default `claude`, picked when creating/editing the connection); works in an intranet with no cloud, progress events stream back throttled and the final answer is returned.
+  - **orca** — messages go to an **Orca-hosted chat session** (`orca agent launch/send/wait/read`, supporting **Claude and Codex**: new sessions use `--agent claude` or `--agent codex` from the per-connection `orcaAgent` field (`claude` / `codex`, default `claude`, picked when creating/editing the connection; this only affects new sessions, existing bound sessions keep their own agent); each WeCom conversation is bound to an Orca session that is created on first message and remembered, and every turn is visible in the Orca UI; you can also bind an existing Claude or Codex chat session from the session dropdown.
 - **Clickable question cards (orca mode)** — when the agent needs a choice, it ends its reply with an `orca-wecom-ask` block (the bridge note appended to every message tells it to do this instead of calling AskUserQuestion). The plugin parses the block and pushes a WeCom `template_card` (button_interaction): options become buttons the user taps directly in WeCom, the tap is acknowledged in-place (card updates to "已选择：…") and the choice is sent back as a normal next message in the Orca session, dispatching immediately. Falls back to the numbered text prompt when the card cannot be sent or there are more than 6 options. If the agent still calls Orca's built-in AskUserQuestion, the plugin only forwards a text notice (that prompt can only be answered from the Orca desktop/mobile app) and never fakes an answer.
 - **Reliable dispatch and replies (orca mode)** — each WeCom conversation is persistently bound to an Orca chat session whose turns are visible in the Orca UI. Polling uses the journal `MAX(sequence)` baseline captured before sending and only accepts a new assistant message after that baseline once the latest turn has ended, so a stale previous reply is never sent back. Polling runs every 600ms for the first minute (card latency ≤0.6s). The plugin never reads `orca-runtime.json` and never calls Orca's internal runtime socket RPCs.
 - **Cross-platform** — the Orca session DB (macOS `~/Library/Application Support/orca/`, Linux `~/.config/orca/`, or `ORCA_USER_DATA_PATH`) and the `orca` CLI (macOS app bundle, `ORCA_CLI_COMMAND`, PATH) are resolved automatically.
@@ -24,12 +24,12 @@
 
 ## Which dispatch mode should I use?
 
-| | **cloud** (Orca Bot) | **local** (local Claude CLI) | **orca** (Orca-hosted session) |
+| | **cloud** (Orca Bot) | **local** (local Claude / Codex CLI) | **orca** (Orca-hosted session) |
 |---|---|---|---|
 | Where messages go | the Bot's `webhook.call` automation | a spawned `claude -p` child process | an Orca session in the chosen worktree |
 | How answers come back | the Bot calls the MCP tool `wecom_bridge_complete` | CLI stdout streamed back, reply sent when the process exits | polled via `orca agent wait/read` |
 | Context | decided by the Bot's automation and prompt | a fresh run per message (with `history`) | WeCom conversation ↔ Orca session bound persistently |
-| Requires | one-time MCP tool registration + automation | a local Claude CLI install | Orca itself (the plugin host already is one) |
+| Requires | one-time MCP tool registration + automation | a local Claude CLI or Codex CLI install | Orca itself (the plugin host already is one) |
 | Good for | one independent Orca Bot per WeCom assistant | intranet/offline machines; one-shot tasks | watching the whole conversation in the Orca UI |
 
 ## Install
@@ -97,7 +97,7 @@ orca automations create --bot <BotName> --name "企业微信 Bot 桥接" --runs-
 
 No webhook / automation needed for these two modes — just flip the dispatch mode in the panel:
 
-- **local** — set `dispatchMode` to `local` on the connection (or globally). Optionally set `agentBin` (default: resolve `claude` from PATH and common install locations), `agentModel`, `agentCwd`, `agentExtraArgs`. Each message runs a non-interactive Claude CLI; the answer streams back and is assembled before replying to WeCom.
+- **local** — set `dispatchMode` to `local` in the connection's edit form and pick `localAgent` (`claude` or `codex`, default `claude`). Optionally set `agentBin` (default: resolve `claude` or `codex` from common install locations then PATH), `agentModel`, `agentCwd`, `agentExtraArgs`. Each message runs a non-interactive local agent (Claude `-p` or Codex `exec --json`); progress events stream back throttled and the final answer is assembled before replying to WeCom. For Codex to execute commands autonomously, add `--dangerously-bypass-approvals-and-sandbox` to `agentExtraArgs` (the Codex counterpart of Claude's `--dangerously-skip-permissions`).
 - **orca** — set `dispatchMode` to `orca` and pick a worktree (and optionally an existing session) in the panel dropdowns. The CLI path is resolved automatically (`ORCA_CLI_BIN` env → derived from the host executable → `%LOCALAPPDATA%\Programs\Orca\resources\bin\orca.exe`), and the plugin injects `APPDATA` into the spawned CLI so it can reach the daemon token even when the host environment is trimmed. Each WeCom conversation is bound to an Orca chat session (created on first message; persisted via `storage:own`).
 - **Read-only session DB access (temporary workaround, disclosed)** — orca mode opens Orca's `agent-session-domain.db` **strictly read-only** (`{ readOnly: true }`, `SELECT` only, never writes, no read-write fallback): on Windows `%APPDATA%\orca\`, macOS `~/Library/Application Support/orca/`, Linux `~/.config/orca/` (override with `ORCA_USER_DATA_PATH` / `ORCA_QUESTION_DB`). It reads `journal_items` for the active bound session only — a pending `AskUserQuestion`, the latest turn state, and new assistant messages after the send baseline `sequence`. When `node:sqlite` is unavailable, the spawn fallback runs a **static** inline script with the DB path / sessionId / baseline passed via `process.argv`, also opened read-only. The plugin **does not read** `orca-runtime.json` `authToken` and **does not call** any Orca internal runtime socket RPC. This direct read-only DB access is a temporary workaround until a Host API / `orca agent read` exposes question items.
 - **Question flow** — the `orca-wecom-ask` block is emitted at the end of a normal assistant turn, and a tap is sent back as a normal new message via `orca agent send`, so no pending question can block the session Queue or leave it Paused. If the agent still calls AskUserQuestion, the plugin forwards a text notice asking the user to answer in the Orca desktop app (Orca only lets desktop/mobile users answer).
@@ -147,7 +147,6 @@ Binds `127.0.0.1` only, `Authorization: Bearer <random token>`:
 
 | key | default | meaning |
 |---|---|---|
-| `dispatchMode` | `cloud` | global dispatch mode: `cloud` / `local` / `orca`; the panel switch persists into Orca settings |
 | `gatewayUrl` | empty (= `wss://openws.work.weixin.qq.com`) | long-connection gateway for private deployments; must start with `ws://`/`wss://`, invalid values fall back to the default |
 | `callbackPort` | 0 | local callback port, 0 = system-assigned |
 | `requestTimeoutSec` | 900 | per-request timeout (60–3600s) |
@@ -156,12 +155,14 @@ Binds `127.0.0.1` only, `Authorization: Bearer <random token>`:
 | `autoConnect` | true | auto-connect saved connections on worker start |
 | `allowedUsers` | empty | WeCom userid allowlist (comma/newline separated, empty = allow all) |
 | `groupWelcome` | empty | welcome message on `enter_chat` (sent within 5s) |
-| `agentBin` | empty | local-mode CLI path; empty = auto-resolve `claude` |
-| `agentModel` | empty | `--model` for local mode; empty = CLI default |
+| `agentBin` | empty | local-mode CLI path; empty = auto-resolve `claude` or `codex` per `localAgent` |
+| `agentModel` | empty | `--model` for local mode / orca launch; empty = CLI default |
 | `agentCwd` | empty | local-mode working directory; empty = plugin worker dir |
 | `agentExtraArgs` | empty | extra CLI args for local mode (space-separated) |
 | `orcaWorktree` | empty | default worktree for orca mode (per connection override) |
 | `orcaSession` | empty | manual session for orca mode; usually empty (auto-bound per WeCom conversation) |
+
+> Dispatch mode and agents are not global settings: `dispatchMode` (`cloud` / `local` / `orca`), `localAgent` (`claude` / `codex`) and `orcaAgent` (`claude` / `codex`, new sessions only) are **per-connection** fields chosen in the QR, manual-add or edit connection form; `orcaWorktree` / `orcaSession` set on a connection override the global defaults above.
 
 ## Security
 
@@ -219,6 +220,13 @@ Zero npm dependencies; `node_modules` is not committed.
 Ideas or issues? Open one at [github.com/qqeasonchen/orca-wecom-bot/issues](https://github.com/qqeasonchen/orca-wecom-bot/issues).
 
 ## Changelog
+
+### v0.4.3 (2026-12-26)
+- local mode now supports the **Codex CLI** (`codex exec --json --skip-git-repo-check -`, prompt via stdin, JSONL events parsed for progress summaries and the final answer): per-connection `localAgent` (`claude` / `codex`, default `claude`)
+- orca mode now supports **Codex**: new sessions can launch with `--agent codex` (per-connection `orcaAgent`, default `claude`; new sessions only); the session dropdown lists both Claude and Codex chat sessions, so existing Codex sessions can be bound directly
+- Reordered the `orca-plugin.json` description: highlights the three dispatch modes (Claude Code / Codex on both sides) and intranet availability first, disclaimer sentence removed from the manifest description (the READMEs keep the unofficial notice), so marketplace lists no longer show only the disclaimer
+- Removed the version number from the README intro
+- Dispatch config is now fully per-connection: removed the three top-bar global selectors (default dispatch / local agent / default Orca agent) and their three manifest settings; dispatch mode, local agent (`claude` / `codex`) and Orca agent (`claude` / `codex`, new sessions only) are chosen in the QR, manual-add or edit connection form, and each connection card shows its `dispatch mode · agent`; legacy connections are migrated on load (missing values reuse the old global settings, then fall back to `cloud` / `claude` / `claude`)
 
 ### v0.4.2 (2026-12-25)
 Changes requested by the Orca community plugin directory review:

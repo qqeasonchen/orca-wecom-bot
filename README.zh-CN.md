@@ -2,17 +2,17 @@
 
 > **非官方社区插件**：本项目由社区独立开发，与腾讯、企业微信（WeCom）及其关联公司无任何隶属、合作、赞助或背书关系；名称与文档中的“企业微信 / WeCom”仅用于说明所对接的官方 API，不代表官方出品或认可。
 
-**企微机器人 × Orca：无需登录 Orca Cloud（内网可用），扫码接入，支持可点击卡片（agent 在回复末尾附 `orca-wecom-ask` 选项块即渲染成企微按钮卡片，点选后作为下一条消息回传），支持 Orca 托管会话 / 本机 Claude CLI（内网可用）/ Orca Cloud Bot。**
+**企微机器人 × Orca：三种模式任选——Orca 托管会话（Claude Code / Codex）/ 本地 Claude Code · Codex CLI / Orca Cloud Bot；无需登录 Orca Cloud，内网可用，扫码接入，支持企微卡片选择。**
 
 ![WeCom Bot 面板：扫码新建连接、连接列表与脱敏日志](docs/panel.png)
 
 > 截图：WeCom Bot 面板——扫码新建、连接列表、派发模式切换与脱敏日志。
 
 - 一个插件管 N 条连接，每条连接 = 一个企微机器人（BotID + Secret）+ 一个派发目标。
-- **三种派发模式（每条连接可单独设置，也可全局设置）：**
+- **三种派发模式（每条连接在新建 / 编辑连接时单独选择）：**
   - **cloud（默认）** — 消息经 `webhook.call` 自动化交给 **Orca Bot**；Bot 通过本地 stdio MCP 工具 `wecom_bridge_complete` 把答复回传企微原会话。
-  - **local** — 消息在本机 spawn **Claude CLI**（`claude -p … --output-format stream-json --dangerously-skip-permissions`）；适合无云环境的内网，结果流式回收后合并回复。
-  - **orca** — 消息交给 **Orca 托管会话**（`orca agent launch/send/wait/read`）；每个企微会话绑定一个 Orca 会话（首条消息自动创建并记住），每轮对话在 Orca UI 里可见。
+  - **local** — 消息在本机 spawn **Claude CLI**（`claude -p … --output-format stream-json --verbose`）或 **Codex CLI**（`codex exec --json --skip-git-repo-check -`，prompt 经 stdin 传入），由连接级 `localAgent`（`claude` / `codex`，默认 `claude`，新建 / 编辑连接时选择）决定；适合无云环境的内网，过程事件流式节流回传，结果合并回复。
+  - **orca** — 消息交给 **Orca 托管会话**（`orca agent launch/send/wait/read`，支持 **Claude 和 Codex**：新建会话用 `--agent claude` 或 `--agent codex`，由连接级 `orcaAgent` 选择（新建 / 编辑连接时选择，默认 `claude`；只影响新建会话，已有绑定会话沿用自身 agent）；每个企微会话绑定一个 Orca 会话（首条消息自动创建并记住），每轮对话在 Orca UI 里可见；也可在会话下拉里绑定已有的 Claude / Codex chat 会话。
   - **可点击问题卡片（orca 模式）** — agent 需要对方做选择时，在回复末尾附一个 `orca-wecom-ask` 选项块（消息尾的桥接提示会引导它这样输出，而不是调用 AskUserQuestion）；插件解析后推送企微**模板卡片**（button_interaction）：选项变按钮直接点，点击后卡片原位更新为「已选择：…」，选择作为普通的下一轮消息回投 Orca 会话，立刻派发；卡片发不出去或选项超过 6 个时自动降级为编号文本。若 agent 仍调用 Orca 内置 AskUserQuestion，插件只发出提示文本（该问题只能在 Orca 桌面端/移动端作答），不会伪造回答。
   - **可靠派发与回传（orca 模式）** — 企微会话 ↔ Orca 会话持久绑定，每轮对话在 Orca UI 可见。轮询以发送前记录的 journal 基线判定本轮回复，只认基线之后的新 assistant 且 turn 已结束，不会把上一轮旧回复当成本轮答复；前 60 秒 600ms 轮询，卡片延迟 ≤0.6s。插件不读取 `orca-runtime.json`，不调用 Orca 内部 runtime socket 的任何 RPC。
   - **跨平台** — Orca 会话库（macOS `~/Library/Application Support/orca/`、Linux `~/.config/orca/`、`ORCA_USER_DATA_PATH` 优先）与 orca CLI（macOS `/Applications/Orca.app/Contents/Resources/bin/orca`、`ORCA_CLI_COMMAND`、PATH）均自动解析。
@@ -25,12 +25,12 @@
 
 ## 1. 消息去向：三种模式怎么选
 
-| | **cloud**（Orca Bot） | **local**（本机 Claude CLI） | **orca**（Orca 托管会话） |
+| | **cloud**（Orca Bot） | **local**（本机 Claude / Codex CLI） | **orca**（Orca 托管会话） |
 |---|---|---|---|
 | 消息去向 | Bot 的 `webhook.call` 自动化 | 本机 spawn 的 `claude -p` 子进程 | 选定 worktree 里的 Orca 会话 |
 | 结果回传 | Bot 调 MCP 工具 `wecom_bridge_complete` | CLI stdout 流式回收，进程结束即回复 | 轮询 `orca agent wait/read` 读回复 |
 | 上下文 | 由 Bot 自动化的会话与 prompt 决定 | 每条消息一次全新运行（可带 `history`） | 企微会话 ↔ Orca 会话持久绑定，持续累积 |
-| 依赖 | 需要一次性注册 MCP 工具 + 创建自动化 | 本机装有 Claude CLI | 本机装有 Orca（插件宿主本身即满足） |
+| 依赖 | 需要一次性注册 MCP 工具 + 创建自动化 | 本机装有 Claude CLI 或 Codex CLI | 本机装有 Orca（插件宿主本身即满足） |
 | 适用场景 | 想让每个企微助手背后是一个独立 Orca Bot | 内网/离线机器；或想让每条消息都是一次性任务 | 想在 Orca UI 里看到与企微对话的完整过程 |
 
 ---
@@ -107,13 +107,13 @@ orca automations create --bot <BotName> --name "企业微信 Bot 桥接" --runs-
 
 ### local 模式
 
-- 连接设置（或面板顶部的全局开关）里把派发模式切到 `local`。
+- 在连接的「编辑 → 派发模式」里切到 `local`（并选择本地 Agent：Claude Code / Codex CLI）。
 - 可选项：
-  - `agentBin` — CLI 可执行文件路径；留空则从 PATH 和常见安装位置解析 `claude`。
+  - `agentBin` — CLI 可执行文件路径；留空则按 `localAgent` 自动查找 `claude` 或 `codex`（常见安装位置 → PATH）。
   - `agentModel` — 追加 `--model` 参数；留空用 CLI 默认。
   - `agentCwd` — 子进程工作目录；留空用插件 worker 目录。
   - `agentExtraArgs` — 追加的 CLI 参数（按空格切分）。
-- 每条消息跑一次非交互 Claude CLI，答案流式回收、进程结束后合并回复企微；事件负载里的 `history` 会作为上下文一并给出。
+- 每条消息跑一次非交互本地 agent（Claude `-p` 或 Codex `exec --json`），过程事件节流回传、最终答复合并回复企微；事件负载里的 `history` 会作为上下文一并给出。Codex 需要自动执行命令时，在 `agentExtraArgs` 里加 `--dangerously-bypass-approvals-and-sandbox`（类似 Claude 的 `--dangerously-skip-permissions`）。
 
 ### orca 模式
 
@@ -205,7 +205,6 @@ Secret 只从 worker 内存进入 `secrets:own`，**全程不回显到面板**�
 
 | key | 默认 | 说明 |
 |---|---|---|
-| `dispatchMode` | `cloud` | 全局派发模式：`cloud` / `local` / `orca`；面板顶部开关会写回 Orca 设置并在重启后保留 |
 | `gatewayUrl` | 空（= `wss://openws.work.weixin.qq.com`） | 私有部署企业的长连接网关地址；必须以 `ws://` 或 `wss://` 开头，留空或写错都用默认网关（写错会记一条 warn）。改动后点面板「刷新」或重启 worker 生效 |
 | `callbackPort` | 0 | 本地回调端口，0 = 系统分配；改动后点面板「刷新」或重启 worker 生效 |
 | `requestTimeoutSec` | 900 | 单条请求超时（60–3600 秒） |
@@ -214,12 +213,14 @@ Secret 只从 worker 内存进入 `secrets:own`，**全程不回显到面板**�
 | `autoConnect` | true | worker 启动后自动连接已保存的连接 |
 | `allowedUsers` | 空 | 企微 userid 白名单（逗号/换行分隔，空 = 不限制） |
 | `groupWelcome` | 空 | 进会话欢迎语（`enter_chat` 事件，5 秒内发出） |
-| `agentBin` | 空 | local 模式 CLI 路径；留空自动解析 `claude` |
-| `agentModel` | 空 | local 模式 `--model` 参数；留空用 CLI 默认 |
+| `agentBin` | 空 | local 模式 CLI 路径；留空按 `localAgent` 自动解析 `claude` 或 `codex` |
+| `agentModel` | 空 | local 模式 / orca launch 的 `--model` 参数；留空用 CLI 默认 |
 | `agentCwd` | 空 | local 模式工作目录；留空用插件 worker 目录 |
 | `agentExtraArgs` | 空 | local 模式追加的 CLI 参数（按空格切分） |
 | `orcaWorktree` | 空 | orca 模式默认 worktree（每条连接可覆盖） |
 | `orcaSession` | 空 | orca 模式手动指定会话；一般留空，按企微会话自动绑定 |
+
+> 派发模式与 Agent 不是全局设置：`dispatchMode`（`cloud` / `local` / `orca`）、`localAgent`（`claude` / `codex`）、`orcaAgent`（`claude` / `codex`，仅新建会话生效）都是**每条连接**自己的字段，在扫码新建 / 手动添加 / 编辑连接时选择；`orcaWorktree` / `orcaSession` 填在连接上可覆盖上表的全局默认。
 
 ---
 
@@ -292,6 +293,13 @@ orca plugin check .
 有想法或遇到问题，欢迎提 [Issue](https://github.com/qqeasonchen/orca-wecom-bot/issues)。
 
 ## 11. 更新日志
+
+### v0.4.3（2026-12-26）
+- local 模式支持 **Codex CLI**（`codex exec --json --skip-git-repo-check -`，prompt 经 stdin 传入，解析 JSONL 事件摘要进度与最终答复）：连接级 `localAgent`（`claude` / `codex`，默认 `claude`）选择
+- orca 模式支持 **Codex**：新建会话可用 `--agent codex`（连接级 `orcaAgent`，默认 `claude`，仅影响新建会话）；会话下拉同时列出 Claude 与 Codex chat 会话，已有 Codex 会话可直接绑定
+- 调整 `orca-plugin.json` 描述文案：突出三种派发模式（均支持 Claude Code / Codex）与内网可用，去掉描述里的免责声明句（README 顶部仍保留非官方声明），避免插件市场列表只显示免责语句
+- README 开头不再显示版本号
+- 派发配置全部改为连接级：移除面板顶部「默认派发 / 本地 Agent / 默认 Orca Agent」三个全局下拉与清单里的三个全局设置；派发模式、本地 Agent（`claude` / `codex`）、Orca Agent（`claude` / `codex`，仅新建会话生效）改为在扫码新建 / 手动添加 / 编辑连接时选择，连接卡片显示当前「派发 模式 · Agent」；旧连接加载时自动迁移（缺失值沿用旧全局设置，再回退 `cloud` / `claude` / `claude`）
 
 ### v0.4.2（2026-12-25）
 按 Orca 社区插件目录审核意见调整：

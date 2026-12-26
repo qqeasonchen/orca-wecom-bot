@@ -84,14 +84,6 @@
   <span id="topStatus" class="pill">加载中…</span>
   <span class="spacer"></span>
   <label class="small" style="margin:0;display:inline-flex;align-items:center;gap:4px;color:var(--fg2)">
-    <span>全局派发</span>
-    <select id="gMode" style="width:auto">
-      <option value="cloud">云模式</option>
-      <option value="orca">Orca 托管</option>
-      <option value="local">本地模式</option>
-    </select>
-  </label>
-  <label class="small" style="margin:0;display:inline-flex;align-items:center;gap:4px;color:var(--fg2)">
     <input type="checkbox" id="autoReconnect" style="width:auto"> 自动重连
   </label>
   <button id="btnRefresh" class="small">刷新</button>
@@ -128,19 +120,30 @@
     <div class="form-grid">
       <div><label>连接名称</label><input id="qrName" placeholder="例如：研发助手"></div>
       <div><label>绑定的 Orca Bot 名称</label><input id="qrBotName" placeholder="例如：Coder"></div>
-      <div><label>派发模式（默认跟随全局设置）</label>
+      <div><label>派发模式</label>
         <select id="qrMode">
-          <option value="">跟随全局</option>
+          <option value="cloud">云模式</option>
           <option value="local">本地模式</option>
           <option value="orca">Orca 托管</option>
-          <option value="cloud">云模式</option>
         </select>
       </div>
-      <div><label>Orca worktree（仅 Orca 托管；留空 = 跟随全局）</label>
-        <select id="qrWorktree"><option value="">跟随全局</option></select>
+      <div><label>本地 Agent（仅本地模式）</label>
+        <select id="qrLocalAgent">
+          <option value="claude">Claude Code</option>
+          <option value="codex">Codex CLI</option>
+        </select>
+      </div>
+      <div><label>Orca Agent（仅新建 Orca 会话）</label>
+        <select id="qrOrcaAgent">
+          <option value="claude">Claude Code</option>
+          <option value="codex">Codex</option>
+        </select>
+      </div>
+      <div><label>Orca worktree（仅 Orca 托管；留空 = 跟随默认）</label>
+        <select id="qrWorktree"><option value="">跟随默认</option></select>
       </div>
       <div class="full"><label>绑定已有会话（仅列出所选 worktree 的会话；留空 = 每个企微会话自动新建）</label>
-        <select id="qrSession" data-hint="sessHintQr"><option value="">自动新建 / 跟随全局</option></select>
+        <select id="qrSession" data-hint="sessHintQr"><option value="">自动新建 / 跟随默认</option></select>
         <div class="hint" id="sessHintQr"></div>
       </div>
       <div class="full"><label>Orca Bot Webhook URL（仅云模式需要；本地 / Orca 托管可留空）</label><input id="qrWebhook" placeholder="https://…（自动化卡片上的 Copy URL，本地 / Orca 托管不需要）"></div>
@@ -160,19 +163,30 @@
     <div><label>BotID</label><input id="mBotId" placeholder="企微工作台里的机器人 ID"></div>
     <div><label>Secret</label><input id="mSecret" type="password" autocomplete="off" placeholder="只在本地加密保存"></div>
     <div><label>绑定的 Orca Bot 名称</label><input id="mBotName" placeholder="例如：Coder"></div>
-    <div><label>派发模式（默认跟随全局设置）</label>
+    <div><label>派发模式</label>
       <select id="mMode">
-        <option value="">跟随全局</option>
+        <option value="cloud">云模式</option>
         <option value="local">本地模式</option>
         <option value="orca">Orca 托管</option>
-        <option value="cloud">云模式</option>
       </select>
     </div>
-    <div><label>Orca worktree（仅 Orca 托管；留空 = 跟随全局）</label>
-      <select id="mWorktree"><option value="">跟随全局</option></select>
+    <div><label>本地 Agent（仅本地模式）</label>
+      <select id="mLocalAgent">
+        <option value="claude">Claude Code</option>
+        <option value="codex">Codex CLI</option>
+      </select>
+    </div>
+    <div><label>Orca Agent（仅新建 Orca 会话）</label>
+      <select id="mOrcaAgent">
+        <option value="claude">Claude Code</option>
+        <option value="codex">Codex</option>
+      </select>
+    </div>
+    <div><label>Orca worktree（仅 Orca 托管；留空 = 跟随默认）</label>
+      <select id="mWorktree"><option value="">跟随默认</option></select>
     </div>
     <div class="full"><label>绑定已有会话（仅列出所选 worktree 的会话；留空 = 每个企微会话自动新建）</label>
-      <select id="mSession" data-hint="sessHintManual"><option value="">自动新建 / 跟随全局</option></select>
+      <select id="mSession" data-hint="sessHintManual"><option value="">自动新建 / 跟随默认</option></select>
       <div class="hint" id="sessHintManual"></div>
     </div>
     <div class="full"><label>Orca Bot Webhook URL（仅云模式需要；本地 / Orca 托管可留空）</label><input id="mWebhook" placeholder="https://…（本地 / Orca 托管不需要）"></div>
@@ -266,12 +280,8 @@
     var top = $('topStatus');
     top.textContent = s.statusText || '运行中';
     top.className = 'pill' + (s.online > 0 ? ' online' : '');
-    var mode = (s.settings && s.settings.dispatchMode) || 'local';
-    var gm = $('gMode');
-    if (gm && document.activeElement !== gm) gm.value = mode === 'cloud' ? 'cloud' : (mode === 'orca' ? 'orca' : 'local');
     $('topMeta').innerHTML = [
       '版本 ' + esc(s.version || '0.1.1'),
-      '派发 ' + (mode === 'cloud' ? '云模式（Orca Cloud）' : (mode === 'orca' ? 'Orca 托管（工作区会话）' : '本地模式（内网）')),
       '回调端口 ' + esc(s.callbackPort == null ? '未启动' : s.callbackPort),
       '队列 ' + esc(s.queuedTotal || 0) + ' · 在途 ' + esc(s.inflightTotal || 0),
       '超时 ' + esc((s.settings && s.settings.requestTimeoutSec) || 900) + 's',
@@ -328,6 +338,7 @@
 
   function connHtml(c) {
     var editing = state.editing === c.id;
+    var curMode = c.dispatchMode || 'cloud';
     var h = '';
     h += '<div class="conn">';
     h += '<div class="title"><b>' + esc(c.name) + '</b>' + statusPill(c);
@@ -335,6 +346,10 @@
     h += '<div class="meta">';
     h += '<span>官机器人 <code class="mono">' + esc(c.botIdMasked || '—') + '</code></span>';
     h += '<span>绑定 Bot <code class="mono">' + esc(c.botName || '—') + '</code></span>';
+    var modeText = curMode === 'cloud' ? '云模式' : (curMode === 'orca' ? 'Orca 托管' : '本地模式');
+    // Orca Agent 只影响新建会话；已绑定已有会话时不显示（沿用会话自身 agent）
+    var agentText = curMode === 'local' ? (c.localAgent === 'codex' ? 'Codex CLI' : 'Claude Code') : (curMode === 'orca' && !c.orcaSession ? (c.orcaAgent === 'codex' ? 'Codex' : 'Claude Code') : '');
+    h += '<span>派发 ' + esc(modeText + (agentText ? ' · ' + agentText : '')) + '</span>';
     h += '<span>Webhook <code class="mono">' + esc(c.webhookHint || (c.hasWebhook ? '已保存' : '未配置')) + '</code></span>';
     h += '<span>最后活动 ' + esc(c.lastActivityText || '—') + '</span>';
     h += '</div>';
@@ -361,18 +376,25 @@
       h += '<div><label>Secret</label><input id="e-secret-' + esc(c.id) + '" type="password" autocomplete="off" placeholder="留空不变"></div>';
       h += '<div><label>绑定的 Orca Bot</label><input id="e-botname-' + esc(c.id) + '" value="' + esc(c.botName) + '"></div>';
       h += '<div class="full"><label>Webhook URL</label><input id="e-wh-' + esc(c.id) + '" value="" placeholder="' + esc(c.webhookHint || '留空不变') + '"></div>';
-      h += '<div><label>派发模式覆盖（留空 = 跟随全局）</label>';
+      h += '<div><label>派发模式</label>';
       h += '<select id="e-mode-' + esc(c.id) + '">';
-      h += '<option value=""' + (c.dispatchMode ? '' : ' selected') + '>跟随全局</option>';
-      h += '<option value="local"' + (c.dispatchMode === 'local' ? ' selected' : '') + '>本地模式</option>';
-      h += '<option value="orca"' + (c.dispatchMode === 'orca' ? ' selected' : '') + '>Orca 托管</option>';
-      h += '<option value="cloud"' + (c.dispatchMode === 'cloud' ? ' selected' : '') + '>云模式</option>';
+      h += '<option value="local"' + (curMode === 'local' ? ' selected' : '') + '>本地模式</option>';
+      h += '<option value="orca"' + (curMode === 'orca' ? ' selected' : '') + '>Orca 托管</option>';
+      h += '<option value="cloud"' + (curMode === 'cloud' ? ' selected' : '') + '>云模式</option>';
+      h += '</select></div>';
+      h += '<div><label>本地 Agent（仅本地模式）</label><select id="e-local-' + esc(c.id) + '">';
+      h += '<option value="claude"' + (c.localAgent === 'codex' ? '' : ' selected') + '>Claude Code</option>';
+      h += '<option value="codex"' + (c.localAgent === 'codex' ? ' selected' : '') + '>Codex CLI</option>';
+      h += '</select></div>';
+      h += '<div><label>Orca Agent（仅新建 Orca 会话）</label><select id="e-orcaagent-' + esc(c.id) + '">';
+      h += '<option value="claude"' + (c.orcaAgent === 'codex' ? '' : ' selected') + '>Claude Code</option>';
+      h += '<option value="codex"' + (c.orcaAgent === 'codex' ? ' selected' : '') + '>Codex</option>';
       h += '</select></div>';
       h += '<div class="full"><label>Orca worktree 覆盖（仅 Orca 托管）</label>';
       h += '<select id="e-wt-' + esc(c.id) + '" data-wt="' + esc(c.id) + '">';
       h += wtSelectOptions(c.orcaWorktree || '');
-      h += '</select><div class="hint">留空 = 跟随全局；下拉未列出时用「其他」手填。</div></div>';
-      h += '<div class="full"><label>绑定已有会话覆盖（仅列出所选 worktree 的会话；留空 = 跟随全局/自动新建）</label>';
+      h += '</select><div class="hint">留空 = 跟随默认；下拉未列出时用「其他」手填。</div></div>';
+      h += '<div class="full"><label>绑定已有会话覆盖（仅列出所选 worktree 的会话；留空 = 跟随默认/自动新建）</label>';
       h += '<select id="e-sess-' + esc(c.id) + '" data-hint="sessHint-' + esc(c.id) + '"></select>';
       h += '<div class="hint" id="sessHint-' + esc(c.id) + '"></div></div>';
       h += '</div>';
@@ -382,7 +404,7 @@
 
     // 接入指引：仅云模式需要（MCP 注册 / 自动化 / webhook URL 三步都走 Orca Cloud）；
     // 本地 / Orca 托管模式不经云端，指引是噪音，不渲染。
-    var effMode = c.dispatchMode || (state.snapshot && state.snapshot.settings && state.snapshot.settings.dispatchMode) || 'cloud';
+    var effMode = curMode;
     if (effMode === 'cloud') {
       h += '<details class="guide"><summary>接入指引（3 步）</summary>';
       h += '<div class="hint">把 <code>' + esc(c.botName || '<BotName>') + '</code> 换成处理这个企微助手的 Orca Bot（一个 Orca Bot 可以服务多个企微助手）。</div>';
@@ -495,8 +517,11 @@
       botId: $('e-bot-' + id).value.trim(),
       secret: $('e-secret-' + id).value,
       webhookUrl: $('e-wh-' + id).value.trim(),
-      // 覆盖字段：空值有语义（跟随全局/清掉绑定），必须显式提交，不走「留空不提交」清理
+      // 连接级派发配置：明确选择，必须显式提交
       dispatchMode: $('e-mode-' + id) ? $('e-mode-' + id).value : '',
+      localAgent: $('e-local-' + id) ? $('e-local-' + id).value : '',
+      orcaAgent: $('e-orcaagent-' + id) ? $('e-orcaagent-' + id).value : '',
+      // worktree/会话：空值有语义（跟随默认/清掉绑定），必须显式提交
       orcaWorktree: $('e-wt-' + id) ? wtValueOf($('e-wt-' + id)) : '',
       orcaSession: $('e-sess-' + id) ? $('e-sess-' + id).value : ''
     };
@@ -553,7 +578,7 @@
           $('qrBotId').textContent = r.botIdMasked || '';
           $('bindForm').classList.remove('hidden');
           if (!$('qrName').value) $('qrName').value = '企业微信助手';
-          refreshAll();        // 按 qrWorktree 当前值（默认全局）填充 worktree/会话下拉
+          refreshAll();        // 按 qrWorktree 当前值填充 worktree/会话下拉
         } else if (r.status === 'expired' || /过期|取消|失败/.test(r.message || '')) {
           clearInterval(state.qrTimer);
         }
@@ -569,8 +594,10 @@
       scode: state.qr.scode,
       name: $('qrName').value,
       botName: $('qrBotName').value,
-      // 连接级派发覆盖：扫码时一并绑定模式 / worktree / 会话（空 = 跟随全局）
+      // 每条连接自己的派发配置：扫码时一并保存模式 / Agent / worktree / 会话
       dispatchMode: $('qrMode') ? $('qrMode').value : '',
+      localAgent: $('qrLocalAgent') ? $('qrLocalAgent').value : '',
+      orcaAgent: $('qrOrcaAgent') ? $('qrOrcaAgent').value : '',
       orcaWorktree: $('qrWorktree') ? wtValueOf($('qrWorktree')) : '',
       orcaSession: $('qrSession') ? $('qrSession').value : '',
       webhookUrl: $('qrWebhook').value
@@ -584,6 +611,9 @@
         $('qrName').value = ''; $('qrBotName').value = ''; $('qrWebhook').value = '';
         if ($('qrWorktree')) $('qrWorktree').value = '';
         if ($('qrSession')) $('qrSession').value = '';
+        if ($('qrMode')) $('qrMode').value = 'cloud';
+        if ($('qrLocalAgent')) $('qrLocalAgent').value = 'claude';
+        if ($('qrOrcaAgent')) $('qrOrcaAgent').value = 'claude';
         toast('已保存并开始连接');
         loadState();
         return;
@@ -600,6 +630,8 @@
       botName: $('mBotName').value,
       webhookUrl: $('mWebhook').value,
       dispatchMode: $('mMode').value,
+      localAgent: $('mLocalAgent') ? $('mLocalAgent').value : '',
+      orcaAgent: $('mOrcaAgent') ? $('mOrcaAgent').value : '',
       orcaWorktree: $('mWorktree') ? wtValueOf($('mWorktree')) : '',
       orcaSession: $('mSession') ? $('mSession').value : ''
     };
@@ -608,7 +640,10 @@
       if (r && r.ok) {
         $('mName').value = ''; $('mBotId').value = ''; $('mSecret').value = '';
         $('mBotName').value = ''; $('mWebhook').value = '';
-        $('mMode').value = ''; $('mWorktree').value = ''; $('mSession').value = '';
+        $('mMode').value = 'cloud';
+        if ($('mLocalAgent')) $('mLocalAgent').value = 'claude';
+        if ($('mOrcaAgent')) $('mOrcaAgent').value = 'claude';
+        $('mWorktree').value = ''; $('mSession').value = '';
         toast('已添加连接');
         loadState();
         return;
@@ -648,7 +683,7 @@
   function wtSelectOptions(current) {
     var wts = state.options.worktrees || [];
     // 空值选项显式 selected：避免依赖浏览器「无 selected 时自动选第一项」的默认行为（部分宿主不保证）
-    var html = '<option value=""' + (current ? '' : ' selected') + '>跟随全局</option>';
+    var html = '<option value=""' + (current ? '' : ' selected') + '>跟随默认</option>';
     var known = { '': 1 };
     wts.forEach(function (w) {
       known[w.id] = 1;
@@ -686,7 +721,7 @@
     return sw === want;
   }
   // 刷新 worktree 下拉 + 各会话下拉（编辑表单 / 扫码表单）。
-  // 过滤值优先级：表单当前值 > 正在编辑连接绑定的 worktree > 全局 worktree（跟随全局场景）。
+  // 过滤值优先级：表单当前值 > 正在编辑连接绑定的 worktree > 默认 worktree（跟随默认场景）。
   function refreshAll() {
     var editConn = ((state.snapshot && state.snapshot.connections) || []).filter(function (x) { return x.id === state.editing; })[0];
     var sess = state.options.sessions || [];
@@ -697,8 +732,8 @@
     }
     if (editConn) {
       var ewt = $('e-wt-' + editConn.id);
-      // 用 selectedIndex 区分「用户选了跟随全局(空值)」和「还没初始化」：
-      // || 链会把空值当未设置抢回旧绑定值，导致选「跟随全局」被重置、保存不生效
+      // 用 selectedIndex 区分「用户选了跟随默认(空值)」和「还没初始化」：
+      // || 链会把空值当未设置抢回旧绑定值，导致选「跟随默认」被重置、保存不生效
       if (ewt) {
         var curWt = ewt.selectedIndex >= 0 ? wtValueOf(ewt) : (editConn.orcaWorktree || '');
         ewt.innerHTML = wtSelectOptions(curWt);
@@ -714,7 +749,7 @@
       rows.forEach(function (x) {
         if (current && x.id === current) found = true;
         var extra = x.state === 'running' ? '（运行中）' : (x.state === 'done' ? '' : '（' + x.state + '）');
-        html += '<option value="' + esc(x.id) + '"' + (current && x.id === current ? ' selected' : '') + '>' + esc(x.title + ' · ' + x.id.slice(0, 8) + extra) + '</option>';
+        html += '<option value="' + esc(x.id) + '"' + (current && x.id === current ? ' selected' : '') + '>' + esc(x.title + ' · ' + x.id.slice(0, 8) + extra + (x.agent === 'codex' ? ' · Codex' : '')) + '</option>';
       });
       // 当前值不在过滤结果里（比如换了 worktree）：加一个「其他」项保住已选值，避免保存时意外清掉
       if (current && !found) {
@@ -727,7 +762,7 @@
         ? '该 worktree 下暂无可绑会话（其他 worktree 共 ' + sess.length + ' 个）。留空 = 自动新建。'
         : '';
     };
-    // 编辑表单：过滤值 = 表单当前选的 worktree；空（跟随全局/未选）→ 全部显示（允许跨 worktree 绑会话）
+    // 编辑表单：过滤值 = 表单当前选的 worktree；空（跟随默认/未选）→ 全部显示（允许跨 worktree 绑会话）
     if (editConn) {
       var ewt2 = $('e-wt-' + editConn.id);
       var esess = $('e-sess-' + editConn.id);
@@ -736,13 +771,13 @@
         // 已绑定的会话 = select 当前值 > 连接绑定值；换过 worktree（data-cleared）则不回填旧绑定值
         var cleared = esess.getAttribute('data-cleared') === '1';
         var currentSess = cleared ? (esess.value || '') : (esess.value || editConn.orcaSession || '');
-        fillSessions(esess, currentSess, filterEdit, '自动新建 / 跟随全局');
+        fillSessions(esess, currentSess, filterEdit, '自动新建 / 跟随默认');
       }
     }
     // 扫码表单：同上，空 = 全部显示
     if ($('qrSession')) {
       var filterQr = ($('qrWorktree') && $('qrWorktree').selectedIndex >= 0) ? wtValueOf($('qrWorktree')) : '';
-      fillSessions($('qrSession'), $('qrSession').value || '', filterQr, '自动新建 / 跟随全局');
+      fillSessions($('qrSession'), $('qrSession').value || '', filterQr, '自动新建 / 跟随默认');
     }
     // 手动添加表单：同上，空 = 全部显示
     if ($('mWorktree')) {
@@ -751,7 +786,7 @@
     }
     if ($('mSession')) {
       var filterManual = ($('mWorktree') && $('mWorktree').selectedIndex >= 0) ? wtValueOf($('mWorktree')) : '';
-      fillSessions($('mSession'), $('mSession').value || '', filterManual, '自动新建 / 跟随全局');
+      fillSessions($('mSession'), $('mSession').value || '', filterManual, '自动新建 / 跟随默认');
     }
   }
   loadOptions();
@@ -787,19 +822,6 @@
     $('mWorktree').addEventListener('change', function () {
       $('mSession').value = '';
       refreshAll();
-    });
-  }
-  if ($('gMode')) {
-    // 全局派发模式切换：写 Orca 设置（跨重启保留），所有「跟随全局」的连接立即生效
-    $('gMode').addEventListener('change', function (e) {
-      var v = e.target.value;
-      req('wecom-bot-bridge.settings.localAgent', { dispatchMode: v }).then(function () {
-        toast('全局派发模式已保存：' + (v === 'cloud' ? '云模式' : (v === 'orca' ? 'Orca 托管' : '本地模式')));
-        loadState();
-      }).catch(function () {
-        toast('切换失败，请重试');
-        loadState();
-      });
     });
   }
   $('btnManualSave').addEventListener('click', saveManual);

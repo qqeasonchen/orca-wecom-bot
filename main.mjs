@@ -25,8 +25,8 @@ import { LogRing } from './lib/log.mjs';
 import { Queue } from './lib/queue.mjs';
 import { WeComConn, CONN_STATUS, statusLabel, GATEWAY_DEFAULT } from './lib/connections.mjs';
 import { postToBotWebhook, buildDispatchPayload, describeDispatchResult } from './lib/webhook.mjs';
-import { runLocalAgent, resolveClaudeBin } from './lib/local-agent.mjs';
-import { dispatchOrca, sendOrcaMessage, waitForAnswer } from './lib/orca-agent.mjs';
+import { runLocalAgent, resolveLocalAgentBin, normalizeLocalAgent } from './lib/local-agent.mjs';
+import { dispatchOrca, sendOrcaMessage, waitForAnswer, normalizeOrcaAgent } from './lib/orca-agent.mjs';
 import { buildQuestionCard, buildQuestionCardPicked, optionIndexOfButtonKey, formatQuestionPrompt } from './lib/orca-agent.mjs';
 import { resolveOrcaBin, orcaBinCandidates, buildOrcaEnv } from './lib/orca-bin.mjs';
 import { startCallbackServer } from './lib/callback-server.mjs';
@@ -39,7 +39,7 @@ import {
   splitList, clampInt, clockText,
 } from './lib/util.mjs';
 
-export const PLUGIN_VERSION = '0.4.2';
+export const PLUGIN_VERSION = '0.4.3';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -80,12 +80,11 @@ export const SETTING_DEFAULTS = Object.freeze({
   autoConnect: true,
   allowedUsers: '',
   groupWelcome: '',
-  dispatchMode: 'cloud',             // 'cloud' = webhook（Orca Cloud，默认）；'local' = 本地 agent（内网，无云）；'orca' = Orca 托管 chat（绑定 worktree，界面可见）
-  agentBin: '',                      // claude/orca 可执行文件路径，空 = 自动解析
-  agentModel: '',                    // 传给 claude --model 的模型名，空 = 默认
+  agentBin: '',                      // claude/codex 可执行文件路径，空 = 自动解析
+  agentModel: '',                    // 本地 agent 的 --model 模型名（claude / codex），空 = 默认
   agentCwd: '',                      // agent 工作目录，空 = 插件目录
   agentExtraArgs: '',                // 逗号分隔的额外 CLI 参数
-  orcaWorktree: '',                  // orca 模式：claude chat 会话绑定的 worktree selector，空 = 当前目录所在工作区
+  orcaWorktree: '',                  // orca 模式：chat 会话绑定的 worktree selector，空 = 当前目录所在工作区
   orcaSession: '',                   // orca 模式：绑定的已有会话 id（空 = 每个企微会话首次自动新建并记忆）
 });
 
@@ -122,7 +121,6 @@ export function normalizeSettings(raw = {}) {
     autoConnect: s.autoConnect !== false,
     allowedUsers: typeof s.allowedUsers === 'string' ? s.allowedUsers : '',
     groupWelcome: typeof s.groupWelcome === 'string' ? s.groupWelcome : '',
-    dispatchMode: s.dispatchMode === 'cloud' ? 'cloud' : (s.dispatchMode === 'orca' ? 'orca' : 'local'),
     agentBin: typeof s.agentBin === 'string' ? s.agentBin.trim() : '',
     agentModel: typeof s.agentModel === 'string' ? s.agentModel.trim() : '',
     agentCwd: typeof s.agentCwd === 'string' ? s.agentCwd.trim() : '',
@@ -192,13 +190,18 @@ export function msgTypeOf(body) {
 export const TEXT_ONLY_REPLY = '当前仅支持文本消息，图片、文件、语音请转成文字再发给我。';
 
 /** 连接元数据：规范化 + 校验。返回 { ok, errors, meta }。 */
-export function normalizeConnectionMeta(input, { isNew = false, existing = null, dispatchMode = 'cloud' } = {}) {
+export function normalizeConnectionMeta(input, { isNew = false, existing = null, dispatchMode = 'cloud', localAgent = 'claude', orcaAgent = 'claude' } = {}) {
   const src = input && typeof input === 'object' ? input : {};
   const errors = [];
-  // 连接级模式覆盖：'' = 跟随全局；非法值归 ''。webhook 是否必填按生效模式判断
+  // 派发模式 / 本地 Agent / Orca Agent 都是连接级配置（没有全局默认）；仅旧数据迁移或未传时回退：
+  // 显式传入值 > 已有值 > 迁移用的旧全局值 > 内置默认（cloud / claude / claude）。
+  const pickMode = (v) => (['local', 'orca', 'cloud'].includes(v) ? v : '');
   const modeRaw = typeof src.dispatchMode === 'string' ? src.dispatchMode.trim() : (existing?.dispatchMode ?? '');
-  const modeOverride = ['local', 'orca', 'cloud'].includes(modeRaw) ? modeRaw : '';
-  const effectiveMode = modeOverride || dispatchMode;
+  const effectiveMode = pickMode(modeRaw) || pickMode(existing?.dispatchMode) || pickMode(dispatchMode) || 'cloud';
+  const localRaw = typeof src.localAgent === 'string' ? src.localAgent.trim() : '';
+  const localAgentVal = normalizeLocalAgent(localRaw || existing?.localAgent || localAgent);
+  const orcaRaw = typeof src.orcaAgent === 'string' ? src.orcaAgent.trim() : '';
+  const orcaAgentVal = normalizeOrcaAgent(orcaRaw || existing?.orcaAgent || orcaAgent);
   const name = String(src.name ?? '').trim().slice(0, 60);
   const botId = String(src.botId ?? existing?.botId ?? '').trim();
   // botName 仅用于日志/展示（派发时 rt.meta.botName || rt.meta.name 兜底），本地模式非必填，默认借连接名
@@ -232,8 +235,10 @@ export function normalizeConnectionMeta(input, { isNew = false, existing = null,
     webhookHint: webhookProvided ? maskUrl(webhookProvided) : (existing?.webhookHint ?? ''),
     // 面板提示（非致命），如「同一 Orca Bot 已有另一条连接」
     detail: typeof src.detail === 'string' ? src.detail.slice(0, 200) : (existing?.detail ?? ''),
-    // 连接级派发覆盖（留空 = 跟随全局设置）；orca 模式下 worktree/会话可按连接各绑各的
-    dispatchMode: modeOverride,
+    // 每条连接各自的派发配置（新建/编辑连接时选择；无全局默认）；worktree/会话也可按连接各绑各的
+    dispatchMode: effectiveMode,
+    localAgent: localAgentVal,
+    orcaAgent: orcaAgentVal,
     orcaWorktree: typeof src.orcaWorktree === 'string' ? src.orcaWorktree.trim() : (existing?.orcaWorktree ?? ''),
     orcaSession: typeof src.orcaSession === 'string' ? src.orcaSession.trim() : (existing?.orcaSession ?? ''),
   };
@@ -401,6 +406,28 @@ export class Bridge {
     return { ...this.settings };
   }
 
+  /** 旧版本把派发模式 / Agent 存在全局设置里：仅用于把老连接迁移成连接级字段。 */
+  async #legacyDispatchDefaults() {
+    const out = { dispatchMode: 'cloud', localAgent: 'claude', orcaAgent: 'claude' };
+    const api = this.orca?.settings;
+    if (!api || typeof api.get !== 'function') return out;
+    let all = null;
+    try { all = await api.get(); } catch { all = null; }
+    if (!all || typeof all !== 'object') {
+      all = {};
+      for (const k of ['dispatchMode', 'localAgent', 'orcaAgent']) {
+        try {
+          const v = await api.get(k);
+          if (v !== undefined && v !== null) all[k] = v;
+        } catch { /* 读不到就按默认 */ }
+      }
+    }
+    if (['local', 'orca', 'cloud'].includes(all.dispatchMode)) out.dispatchMode = all.dispatchMode;
+    out.localAgent = normalizeLocalAgent(all.localAgent);
+    out.orcaAgent = normalizeOrcaAgent(all.orcaAgent);
+    return out;
+  }
+
   async #loadConnections() {
     let list = [];
     try {
@@ -409,8 +436,13 @@ export class Bridge {
     } catch (err) {
       this.log.error(`读取连接列表失败：${formatError(err)}`);
     }
-    for (const meta of list) {
-      if (!meta || typeof meta !== 'object' || !meta.id) continue;
+    const legacy = await this.#legacyDispatchDefaults();
+    for (const rawMeta of list) {
+      if (!rawMeta || typeof rawMeta !== 'object' || !rawMeta.id) continue;
+      const meta = normalizeConnectionMeta(rawMeta, {
+        isNew: false, existing: rawMeta,
+        dispatchMode: legacy.dispatchMode, localAgent: legacy.localAgent, orcaAgent: legacy.orcaAgent,
+      }).meta;
       let secret = null;
       try { secret = await this.orca.secrets.get(K.SECRET_PREFIX + meta.id); } catch { /* 密钥库不可用 */ }
       if (secret) this.#secretCache.set(meta.id, secret);
@@ -668,7 +700,7 @@ export class Bridge {
       await rt.conn?.respond(reqId, '消息内容为空，请发送要处理的问题。');
       return;
     }
-    if (!rt.webhookUrl && (rt.meta.dispatchMode || this.settings.dispatchMode) === 'cloud') {
+    if (!rt.webhookUrl && rt.meta.dispatchMode === 'cloud') {
       this.log.error(`[${rt.meta.name}] 未配置 Webhook URL，无法派发。请在面板「接入指引」里创建自动化并粘贴 URL，或切换到本地/Orca 托管模式。`);
       await rt.conn?.respond(reqId, `⚠️ 该连接还没有配置 Orca Bot Webhook URL，请在 Orca 插件面板里补齐。`);
       return;
@@ -846,7 +878,7 @@ export class Bridge {
   async dispatchOne(rt, requestId) {
     const item = rt.queue.byRequestId(requestId);
     if (!item || item.state !== 'pending') return;
-    const mode = rt.meta.dispatchMode || this.settings.dispatchMode;
+    const mode = rt.meta.dispatchMode || 'cloud';
     // 本地模式：不经 Orca Cloud，直接 spawn 非交互 CLI agent，过程实时回企微
     if (mode === 'local') {
       await this.#dispatchLocal(rt, requestId);
@@ -905,7 +937,8 @@ export class Bridge {
       lastPush = now;
       this.#sendToChat(rt, item.chat_key, `⏳ ${String(text).slice(0, 800)}`).catch(() => {});
     };
-    this.log.info(`[${rt.meta.name}] 本地派发 ${requestId.slice(0, 12)}… → claude -p（${item.chat_key}）`);
+    const localAgent = normalizeLocalAgent(rt.meta.localAgent);
+    this.log.info(`[${rt.meta.name}] 本地派发 ${requestId.slice(0, 12)}… → ${localAgent === 'codex' ? 'codex exec' : 'claude -p'}（${item.chat_key}）`);
     const runner = this.agentRunner ?? runLocalAgent;
     const result = await runner({
       text: item.text,
@@ -914,6 +947,7 @@ export class Bridge {
       cwd: this.settings.agentCwd || worktreePathOf(worktree) || __dirname,
       model: this.settings.agentModel,
       bin: this.settings.agentBin,
+      agent: localAgent,
       extraArgs,
       timeoutMs: this.settings.requestTimeoutSec * 1000,
       onProgress: throttled,
@@ -939,7 +973,7 @@ export class Bridge {
   }
 
   /**
-   * Orca 托管派发：企微消息投到 Orca worktree 上的 claude chat 会话（界面可见、可持续对话）。
+   * Orca 托管派发：企微消息投到 Orca worktree 上的 chat 会话（Claude 或 Codex，界面可见、可持续对话）。
    * 每个企微会话（chat_key）绑定一个 Orca 会话 id；上下文由 Orca 会话原生维护，不拼 history。
    */
   async #dispatchOrca(rt, requestId) {
@@ -948,6 +982,7 @@ export class Bridge {
     if (!rt.conn?.online) return;                    // 离线等 ONLINE 回调再补派
     rt.queue.markDispatching(requestId);
     // 连接级覆盖优先，其次全局（多企微 bot 各绑各的 worktree / 会话）
+    const orcaAgent = normalizeOrcaAgent(rt.meta.orcaAgent);
     const worktree = rt.meta.orcaWorktree || this.settings.orcaWorktree || undefined;
     // 显式绑定已有会话（orcaSession）：所有企微会话都发到这一个 Orca 会话，忽略按 chatKey 的自动映射
     const pinnedSession = rt.meta.orcaSession || this.settings.orcaSession || '';
@@ -958,7 +993,7 @@ export class Bridge {
       lastPush = now;
       this.#sendToChat(rt, item.chat_key, `⏳ ${String(text).slice(0, 800)}`).catch(() => {});
     };
-    this.log.info(`[${rt.meta.name}] Orca 派发 ${requestId.slice(0, 12)}… → worktree ${worktree || '(默认)'}${pinnedSession ? ` · 绑定会话 ${pinnedSession.slice(0, 8)}…` : ''}（${item.chat_key}）`);
+    this.log.info(`[${rt.meta.name}] Orca 派发 ${requestId.slice(0, 12)}… → worktree ${worktree || '(默认)'}${pinnedSession ? ` · 绑定会话 ${pinnedSession.slice(0, 8)}…` : ` · ${orcaAgent === 'codex' ? 'Codex' : 'Claude'}`}（${item.chat_key}）`);
     // DB 里上一张卡的 resolution 未翻转（企微点选不影响 Orca 界面状态）时，新消息轮询也会
     // 读到它 —— 跳过已发过卡的 itemId，否则会用同一 task_id 重发，企微报 taskid has existed
     const alreadyCardItemId = String(rt.pendingCards?.get(item.chat_key)?.itemId || '');
@@ -967,6 +1002,7 @@ export class Bridge {
       chatKey: item.chat_key,
       sessions: pinnedSession ? this.#pinnedSessions(pinnedSession) : await this.#orcaSessions(rt),
       worktree,
+      agent: orcaAgent,
       model: this.settings.agentModel,
       // agentBin 是本地模式的 claude 路径；orca 模式必须用 Orca CLI（默认安装路径/ORCA_CLI_BIN），不能混用
       bin: '',
@@ -1234,8 +1270,10 @@ export class Bridge {
         botIdMasked: maskId(rt.meta.botId),
         botName: rt.meta.botName,
         webhookHint: rt.meta.webhookHint || '',
-        // 连接级派发覆盖（'' = 跟随全局）；面板编辑表单回显用
-        dispatchMode: rt.meta.dispatchMode || '',
+        // 每条连接的派发配置（面板编辑表单回显用）
+        dispatchMode: rt.meta.dispatchMode || 'cloud',
+        localAgent: rt.meta.localAgent || 'claude',
+        orcaAgent: rt.meta.orcaAgent || 'claude',
         orcaWorktree: rt.meta.orcaWorktree || '',
         orcaSession: rt.meta.orcaSession || '',
         hasSecret: Boolean(rt.secret ?? rt.meta.hasSecret),
@@ -1461,20 +1499,21 @@ export class Bridge {
     try {
       const parsed = JSON.parse(agentsOut || '{}');
       const agents = parsed?.result?.agents ?? [];
-      this.log.info(`[options] agent list 原始条数 ${agents.length}（过滤 kind=chat & agent=claude 前）`);
+      this.log.info(`[options] agent list 原始条数 ${agents.length}（过滤 kind=chat & agent∈{claude,codex} 前）`);
       // worktree path → displayName（用前面拉到的列表；命中不到就显示目录名）
       const wtName = new Map();
       for (const w of options.worktrees) wtName.set(String(w.path || '').toLowerCase(), String(w.name || ''));
       for (const ag of agents) {
-        if (ag.kind !== 'chat' || ag.agent !== 'claude') continue;
+        if (ag.kind !== 'chat' || (ag.agent !== 'claude' && ag.agent !== 'codex')) continue;
         const agWt = String(ag.worktreeId || '');
         const agPath = worktreePathOf(agWt).toLowerCase();
         const wtLabel = wtName.get(agPath) || (agPath ? agPath.split(/[\\/]/).filter(Boolean).pop() : '');
         const title = String(ag.title || '').trim() || '(无标题)';
         options.sessions.push({
           id: ag.orcaSessionId,
-          label: `${title} · ${String(ag.orcaSessionId).slice(0, 8)}${wtLabel ? ` · ${wtLabel}` : ''}`,
+          label: `${title} · ${String(ag.orcaSessionId).slice(0, 8)}${wtLabel ? ` · ${wtLabel}` : ''}${ag.agent === 'codex' ? ' · Codex' : ''}`,
           title,
+          agent: ag.agent || '',
           state: ag.state || '',
           worktree: agWt,
         });
@@ -1516,7 +1555,7 @@ export class Bridge {
   }
 
   async createConnection(input) {
-    const { ok, errors, meta, secret, webhookUrl } = normalizeConnectionMeta(input, { isNew: true, dispatchMode: this.settings.dispatchMode });
+    const { ok, errors, meta, secret, webhookUrl } = normalizeConnectionMeta(input, { isNew: true });
     if (!ok) return { ok: false, errors };
     if ([...this.conns.values()].some((rt) => rt.meta.botId === meta.botId)) {
       return { ok: false, errors: ['已存在使用同一 BotID 的连接。同一个企微机器人（同一条长连接）不能同时连在两处，请先删除旧连接。'] };
@@ -1557,7 +1596,7 @@ export class Bridge {
   async updateConnection(input) {
     const rt = this.conns.get(input?.id);
     if (!rt) return { ok: false, errors: ['连接不存在'] };
-    const { ok, errors, meta, secret, webhookUrl } = normalizeConnectionMeta(input, { isNew: false, existing: rt.meta, dispatchMode: this.settings.dispatchMode });
+    const { ok, errors, meta, secret, webhookUrl } = normalizeConnectionMeta(input, { isNew: false, existing: rt.meta });
     if (!ok) return { ok: false, errors };
     if ([...this.conns.values()].some((o) => o.meta.id !== meta.id && o.meta.botId === meta.botId)) {
       return { ok: false, errors: ['另一个连接已经使用同一 BotID（同一条长连接不能同时连在两处）。'] };
@@ -1659,7 +1698,7 @@ export class Bridge {
    * 逐项写 Orca 设置（跨重启保留），写失败只改内存。
    */
   async setLocalAgent(input = {}) {
-    const keys = ['dispatchMode', 'agentBin', 'agentModel', 'agentCwd', 'agentExtraArgs', 'orcaWorktree', 'orcaSession'];
+    const keys = ['agentBin', 'agentModel', 'agentCwd', 'agentExtraArgs', 'orcaWorktree', 'orcaSession'];
     const patch = {};
     for (const k of keys) if (input[k] !== undefined) patch[k] = input[k];
     // 先改内存（normalize 保证合法值），再尝试持久化
@@ -1673,13 +1712,9 @@ export class Bridge {
     } catch (err) {
       this.log.warn(`保存本地模式设置失败，仅本次运行有效：${formatError(err)}`);
     }
-    if (patch.dispatchMode) {
-      const modeLabel = patch.dispatchMode === 'cloud' ? '云模式（Orca Cloud webhook）' : (patch.dispatchMode === 'orca' ? 'Orca 托管（工作区会话）' : '本地模式（内网）');
-      this.log.info(`派发模式已切换为「${modeLabel}」${persisted ? '（已保存）' : ''}。`);
-    }
     if (patch.agentBin !== undefined) {
-      const bin = resolveClaudeBin(patch.agentBin);
-      this.log.info(bin ? `本地 agent：${bin}` : `本地 agent 未找到固定路径，将用 PATH 解析「claude」。`);
+      const bin = resolveLocalAgentBin('claude', patch.agentBin);
+      this.log.info(bin ? `本地 agent：${bin}` : '本地 agent 未找到固定路径，将用 PATH 解析（Claude → claude，Codex → codex）。');
     }
     this.#broadcastStatus();
     return { ok: true, persisted, settings: { ...this.settings } };

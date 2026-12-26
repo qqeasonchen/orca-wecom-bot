@@ -35,6 +35,7 @@ const logMod = await import('../lib/log.mjs');
 const cbMod = await import('../lib/callback-server.mjs');
 const historyMod = await import('../lib/history.mjs');
 const orcaAgentMod = await import('../lib/orca-agent.mjs');
+const localAgentMod = await import('../lib/local-agent.mjs');
 
 let pass = 0;
 let fail = 0;
@@ -1063,6 +1064,56 @@ console.log('\n[20] gatewayUrl 与 history');
   eq('非法值在归一化时回退为空（用默认）', main.normalizeSettings({ gatewayUrl: 'https://x.test' }).gatewayUrl, '');
   eq('合法值保留并去空格', main.normalizeSettings({ gatewayUrl: '  wss://gw.example.com  ' }).gatewayUrl, 'wss://gw.example.com');
 
+  // 连接级派发模式与 Agent（无全局默认；Claude Code / Codex）
+  const cm = (o = {}, opt = {}) => main.normalizeConnectionMeta({ name: 'n', botId: 'b1', secret: 'sec-123456', ...o }, { isNew: true, ...opt }).meta;
+  eq('连接默认 dispatchMode=cloud', cm().dispatchMode, 'cloud');
+  eq('连接 dispatchMode=orca 保留', cm({ dispatchMode: 'orca' }).dispatchMode, 'orca');
+  eq('连接 dispatchMode 非法值回退 cloud', cm({ dispatchMode: 'x' }).dispatchMode, 'cloud');
+  eq('旧数据迁移：缺失 dispatchMode 用旧全局值', cm({}, { dispatchMode: 'orca' }).dispatchMode, 'orca');
+  eq('旧数据迁移：旧全局 agent 值', [cm({}, { localAgent: 'codex', orcaAgent: 'codex' }).localAgent, cm({}, { localAgent: 'codex', orcaAgent: 'codex' }).orcaAgent], ['codex', 'codex']);
+  // orca 模式 agent（Claude / Codex）
+  eq('连接默认 orcaAgent=claude', cm().orcaAgent, 'claude');
+  eq('连接 orcaAgent=codex 保留', cm({ orcaAgent: ' codex ' }).orcaAgent, 'codex');
+  eq('连接 orcaAgent 非法值回退 claude', cm({ orcaAgent: 'gemini' }).orcaAgent, 'claude');
+  eq('normalizeOrcaAgent 大小写不敏感', orcaAgentMod.normalizeOrcaAgent('CODEX'), 'codex');
+  eq('normalizeOrcaAgent 空值回退 claude', orcaAgentMod.normalizeOrcaAgent(''), 'claude');
+  {
+    const a = orcaAgentMod.buildOrcaLaunchArgs({ agent: 'codex', worktree: 'path:C:\\\\work\\\\repo', model: 'gpt-6-luna', prompt: 'hi' });
+    eq('buildOrcaLaunchArgs codex 参数', a, ['agent', 'launch', '--agent', 'codex', '--surface', 'chat', '--worktree', 'path:C:\\work\\repo', '--model', 'gpt-6-luna', '--prompt', 'hi', '--json']);
+    eq('buildOrcaLaunchArgs 非法 agent 回退 claude', orcaAgentMod.buildOrcaLaunchArgs({ agent: 'x', prompt: 'p' }), ['agent', 'launch', '--agent', 'claude', '--surface', 'chat', '--prompt', 'p', '--json']);
+  }
+
+  // local 模式 agent（Claude / Codex exec）
+  eq('连接默认 localAgent=claude', cm().localAgent, 'claude');
+  eq('连接 localAgent=codex 保留', cm({ localAgent: ' CODEX ' }).localAgent, 'codex');
+  eq('连接 localAgent 非法值回退 claude', cm({ localAgent: 'gemini' }).localAgent, 'claude');
+  eq('normalizeLocalAgent 未知值回退 claude', localAgentMod.normalizeLocalAgent('nope'), 'claude');
+  eq('buildCodexExecArgs 默认参数（prompt 走 stdin）', localAgentMod.buildCodexExecArgs({}), ['exec', '--json', '--skip-git-repo-check', '-']);
+  eq('buildCodexExecArgs 带 model 与 extraArgs', localAgentMod.buildCodexExecArgs({ model: 'gpt-6-luna', extraArgs: ['--dangerously-bypass-approvals-and-sandbox'] }), ['exec', '--json', '--skip-git-repo-check', '--model', 'gpt-6-luna', '--dangerously-bypass-approvals-and-sandbox', '-']);
+  {
+    // 真实的 codex exec --json 事件序列：command_execution → commentary → command_execution → final_answer
+    const events = [
+      { type: 'thread.started', thread_id: 't1' },
+      { type: 'turn.started' },
+      { type: 'item.started', item: { id: 'i0', type: 'command_execution', command: '/bin/zsh -lc \'echo hi\'', status: 'in_progress' } },
+      { type: 'item.completed', item: { id: 'i0', type: 'command_execution', command: '/bin/zsh -lc \'echo hi\'', aggregated_output: 'hi\n', exit_code: 0, status: 'completed' } },
+      { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: '正在检查输出', phase: 'commentary' } },
+      { type: 'item.completed', item: { id: 'i2', type: 'agent_message', text: 'hi', phase: 'final_answer' } },
+      { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
+    ];
+    let st = {};
+    const progress = [];
+    for (const ev of events) {
+      const r = localAgentMod.parseCodexEvent(ev, st);
+      st = r.state;
+      progress.push(...r.progress);
+    }
+    eq('parseCodexEvent 最终答复取 final_answer', st.finalAnswer, 'hi');
+    eq('parseCodexEvent 进度消息（命令 + 过程文本）', progress, ['执行命令：/bin/zsh -lc \'echo hi\'', '第 2 步：正在检查输出']);
+    const failSt = localAgentMod.parseCodexEvent({ type: 'turn.failed', error: { message: 'boom' } }, {}).state;
+    eq('parseCodexEvent turn.failed 记录错误', failSt.errorMsg, 'boom');
+  }
+
   // 配置了私有网关后，WeComConn 用该地址建连
   {
     FakeSocket.instances.length = 0;
@@ -1189,7 +1240,7 @@ console.log('\n[22] 清单/面板一致性');
 {
   const manifest = JSON.parse(await fs.readFile(path.join(ROOT, 'orca-plugin.json'), 'utf8'));
   eq('manifest id', manifest.id, 'wecom-bot-bridge');
-  eq('manifest version', manifest.version, '0.4.2');
+  eq('manifest version', manifest.version, '0.4.3');
   eq('execution', manifest.execution, 'trusted-worker');
   eq('capabilities 最小集', manifest.capabilities.map((c) => c.kind).sort(), ['notifications:show', 'secrets:own', 'settings:own', 'storage:own']);
   const panel = await fs.readFile(path.join(ROOT, 'panel', 'index.html'), 'utf8');
@@ -1209,7 +1260,7 @@ console.log('\n[22] 清单/面板一致性');
   const names = [...panel.matchAll(/req\('([^']+)'/g)].map((m) => m[1]);
   ok('面板请求名合法', names.every((n) => /^[A-Za-z0-9_.:-]{1,128}$/.test(n)), JSON.stringify([...new Set(names)]));
   const manifestSettings = manifest.contributes.settings.map((s) => s.key).sort();
-  eq('设置项齐全', manifestSettings, ['agentBin', 'agentCwd', 'agentExtraArgs', 'agentModel', 'allowedUsers', 'autoConnect', 'callbackPort', 'dispatchMode', 'gatewayUrl', 'groupWelcome', 'orcaWorktree', 'pushProgress', 'queueConcurrency', 'requestTimeoutSec'].sort());
+  eq('设置项齐全', manifestSettings, ['agentBin', 'agentCwd', 'agentExtraArgs', 'agentModel', 'allowedUsers', 'autoConnect', 'callbackPort', 'gatewayUrl', 'groupWelcome', 'orcaWorktree', 'pushProgress', 'queueConcurrency', 'requestTimeoutSec'].sort());
   const gw = manifest.contributes.settings.find((x) => x.key === 'gatewayUrl');
   eq('gatewayUrl 设置：string、默认空、描述提到私有部署', [gw && gw.type, gw && gw.default, /私有部署/.test(gw.description)], ['string', '', true]);
   ok('面板 prompt 提到 history', panel.includes('history 是同一企业微信会话最近的上下文'));

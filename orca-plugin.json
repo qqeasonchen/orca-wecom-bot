@@ -4,8 +4,8 @@
   "id": "wecom-bot-bridge",
   "publisher": "qqeasonchen",
   "name": "Personal WeCom Bot for Orca",
-  "version": "0.4.2",
-  "description": "非官方社区插件（与腾讯/企业微信无隶属或背书关系）：企微机器人 × Orca，无需登录 Orca Cloud（内网可用），扫码接入，支持卡片，支持 Orca 托管会话 / 本机 Claude CLI / Orca Cloud Bot。",
+  "version": "0.4.3",
+  "description": "企微机器人 × Orca，三种模式任选：Orca 托管会话（Claude Code / Codex）/ 本地 Claude Code · Codex CLI / Orca Cloud Bot；无需登录 Orca Cloud，内网可用，扫码接入，支持企微卡片选择。",
   "author": {
     "name": "qqeasonchen",
     "url": "https://github.com/qqeasonchen"
@@ -118,17 +118,9 @@
         "placeholder": "你好，我是 Orca Bot 助手，直接发文本即可。"
       },
       {
-        "key": "dispatchMode",
-        "title": "派发模式",
-        "description": "local = 本地模式：直接运行本机 claude CLI 处理消息（内网可用，不需要 Orca Cloud）；orca = Orca 托管：在指定 worktree 上开 Orca chat 会话（界面可见、可持续对话）；cloud = 云模式：经 Orca Cloud webhook 派发给 Orca Bot。",
-        "type": "string",
-        "default": "cloud",
-        "enum": ["local", "orca", "cloud"]
-      },
-      {
         "key": "agentBin",
         "title": "本地 agent 可执行文件路径",
-        "description": "本地模式下运行的非交互 CLI agent（默认 claude）。留空自动查找 ~/.local/bin/claude，找不到再走 PATH。",
+        "description": "本地模式下运行的非交互 CLI agent（按本地 Agent 类型自动匹配 claude 或 codex）。留空自动查找常见安装位置，找不到再走 PATH。",
         "type": "string",
         "default": "",
         "placeholder": "C:\\Users\\you\\.local\\bin\\claude.exe"
@@ -136,7 +128,7 @@
       {
         "key": "agentModel",
         "title": "本地 agent 模型",
-        "description": "传给 claude --model 的模型名，留空用 CLI 默认。",
+        "description": "传给 claude --model 或 codex exec --model 的模型名，留空用 CLI 默认。",
         "type": "string",
         "default": "",
         "placeholder": "sonnet"
@@ -144,7 +136,7 @@
       {
         "key": "agentCwd",
         "title": "本地 agent 工作目录",
-        "description": "claude 进程的工作目录（决定它能访问哪个项目），留空用插件目录。",
+        "description": "本地 agent 进程的工作目录（决定它能访问哪个项目），留空用插件目录。",
         "type": "string",
         "default": "",
         "placeholder": "D:\\work\\my-project"
@@ -152,7 +144,7 @@
       {
         "key": "agentExtraArgs",
         "title": "本地 agent 额外参数",
-        "description": "追加给 claude 的额外命令行参数，逗号分隔。",
+        "description": "追加给本地 agent 的额外命令行参数，逗号分隔。Claude 例：--dangerously-skip-permissions；Codex 例：--dangerously-bypass-approvals-and-sandbox。",
         "type": "string",
         "default": "",
         "placeholder": "--dangerously-skip-permissions"
@@ -160,7 +152,7 @@
       {
         "key": "orcaWorktree",
         "title": "Orca worktree selector",
-        "description": "orca 模式下 claude chat 会话绑定的 worktree（工作区）。填 id:<repo-id>::<path> 或 path:<绝对路径>；留空 = 插件目录所在工作区。",
+        "description": "orca 模式下 chat 会话（Claude / Codex）绑定的 worktree（工作区）。填 id:<repo-id>::<path> 或 path:<绝对路径>；留空 = 插件目录所在工作区。",
         "type": "string",
         "default": "",
         "placeholder": "path:G:\\work\\my-repo"
